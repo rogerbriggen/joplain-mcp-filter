@@ -129,13 +129,14 @@ test "a tag can be on a later page" {
 }
 
 test "if the tags cannot be read, nothing is sent" {
-    let answers: Vec<(u16, str)> = [(403, "{\"error\":\"Invalid $TOKEN\"}"), (500, "{\"error\":\"$TOKEN\"}"), (200, ""), (200, "{}"), (200, "[]"), (200, "{\"items\":[{\"title\":\"ai-edit\"}]}"), (200, "{\"items\":[],\"has_more\":true}")]
+    let answers: Vec<(u16, str)> = [(403, "{\"error\":\"Invalid $TOKEN\"}"), (500, "{\"error\":\"private title\"}"), (200, ""), (200, "{}"), (200, "[]"), (200, "{\"items\":[{\"title\":\"ai-edit\"}]}"), (200, "{\"items\":[],\"has_more\":true}")]
     for (status, body) in answers {
         provide { http.Client.Stub(.empty()) } {
             http.ClientStubCtrl.on_get("/notes/$NOTE/tags", status, body)
             answer_calls("secret")
             let text = outcome("read_note", "{\"id\":\"$NOTE\"}")
-            assert text.starts_with("refused") && !text.contains(TOKEN)
+            // Joplin's own text stays out, because the note has no right tag yet.
+            assert text.starts_with("refused") && !text.contains(TOKEN) && !text.contains("private")
             assert sent_calls().len() == 0
         }
     }
