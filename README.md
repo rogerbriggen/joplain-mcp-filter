@@ -66,6 +66,8 @@ with a tag.
     serves a client, it is the first line on stderr.
 14. **Settings:** they are environment variables or come from a file `.env`, on Windows and on Linux.
 15. **Builds:** GitHub builds and tests every pull request and `main` for Windows and Linux on x86-64, and offers both programs as artifacts.
+16. **Updates of Blood:** GitHub looks every day for a new release of Blood which is at least 3 days old, and opens a pull request with it. Nothing is
+    merged by itself, and Blood never goes back to an older version.
 
 ### Tools
 
@@ -201,8 +203,8 @@ trust, or leave it at `127.0.0.1` and put a reverse proxy with HTTPS or an SSH t
 
 ## Build
 
-Needs Blood 0.0.30 and Clang 16 or later. On Windows, Clang needs the Visual Studio Build Tools with the C++ workload and the Windows SDK, and the program is
-`dist/joplain-mcp-filter.exe`.
+Needs Blood in the version of `package.blood` (`toolchain`) and Clang 16 or later. On Windows, Clang needs the Visual Studio Build Tools with the C++
+workload and the Windows SDK, and the program is `dist/joplain-mcp-filter.exe`.
 
 ```sh
 blood check && blood lint && blood test
@@ -219,6 +221,27 @@ node tools/smoke.mjs dist/joplain-mcp-filter
 
 A new version needs its number in `package.blood`, in `src/version.blood` and in the example under [Command line](#command-line). `tools/smoke.mjs` fails if the
 first two differ.
+
+### Updates of Blood
+
+[.github/workflows/update-blood.yml](.github/workflows/update-blood.yml) opens the pull request of requirement 16. It changes the version in
+`package.blood`, the packages in `package.lock`, the hashes in `blood.sha256`, with which the CI checks its download of Blood, and the code as far as Blood
+can migrate it by itself. An update which changes any other file is refused. The 3 days are there because a release which is broken or withdrawn should not
+get here.
+
+Blood changes its language before 1.0, so the CI can fail and the code can need changes. The description of the pull request shows the first result of the
+CI, which GitHub does not list among its checks. Later commits have checks as usual. A newer update closes the pull request of an older one, and a version
+whose pull request was closed does not come back.
+
+The workflow needs *Settings > Actions > General > Allow GitHub Actions to create and approve pull requests* once. To update on your own computer instead, in
+Linux or WSL:
+
+```sh
+tools/update-blood.sh      # the latest release which is at least 3 days old
+tools/update-blood.sh 0    # the latest release
+```
+
+`node --test tools/update-blood.test.mjs` tests on Linux which version it takes.
 
 ## Video
 
@@ -249,7 +272,10 @@ Then copy both files to `docs/video`. GitHub does not play an MP4 in a README, w
 | `src/filter_tests.blood` | The tests |
 | `docs/video` | The video of this README and its source |
 | `tools/smoke.mjs` | Runs the finished program against a simulated Joplin |
+| `tools/update-blood.sh` | Updates Blood and its packages, with a test in `tools/update-blood.test.mjs` |
+| `blood.sha256` | The hashes of the archives of Blood which the CI downloads |
 | `.github/workflows/ci.yml` | The builds on GitHub |
+| `.github/workflows/update-blood.yml` | The daily look for a new version of Blood |
 
 [AGENTS.md](AGENTS.md) has the rules for AI agents which work on this project.
 
