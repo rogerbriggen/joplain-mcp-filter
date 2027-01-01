@@ -1,4 +1,4 @@
-/// The search, which finds only notes with one of the two tags.
+/// The search, which finds only notes which the client may read.
 namespace joplain_mcp_filter
 
 /// What the client gets of a result. Joplin's number of matches is not among it, because that can count other notes.
@@ -41,7 +41,7 @@ priv fn find(config: Config, tag: str, query: str, limit: u64) -> Vec<(str, str)
     // The tag comes first, so that a quotation mark in the query cannot make it a part of a text.
     let text = "{\"query\":${std.json.encode("tag:$tag $query")},\"limit\":$limit}"
     let .Ok(arguments) = (try std.json.Value.parse(text)) else { fail Problem { message: "The query is not valid" } }
-    let answer = call_tool(config, "search_notes", arguments, .Unchecked)?
+    let answer = call_tool(config, "search_notes", arguments, .Hidden)?
     if answer.is_error() {
         fail Problem { message: "Joplin could not search. Is the tool for searching notes allowed in the AI settings of Joplin?" }
     }

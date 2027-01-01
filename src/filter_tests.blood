@@ -52,7 +52,7 @@ priv fn calls(id: str) -> Vec<(str, str)> {
 }
 
 test "a note without the right tag gets no call through" {
-    let wrong: Vec<Vec<str>> = [[], ["work"], ["ai"], ["ai-read-not"], ["ai read"], ["ai-edits", "no-ai-edit"], ["a\u{130}-edit"]]
+    let wrong: Vec<Vec<str>> = [[], ["work"], ["ai"], ["ai-read-not"], ["ai read"], ["ai-edits", "no-ai-edit"], ["a\u{130}-edit"], ["ai-update"], ["update-only"]]
     for tags in wrong {
         provide { http.Client.Stub(.empty()) } {
             tag_note(NOTE, tags)
@@ -85,6 +85,56 @@ test "ai-edit allows everything" {
         for (tool, arguments) in calls(NOTE) { assert outcome(tool, arguments) == "content" }
         assert sent_calls().len() == calls(NOTE).len()
         assert sent_calls()[2] == "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"update_note\",\"arguments\":{\"id\":\"$NOTE\",\"append\":\"x\"}}}"
+    }
+}
+
+test "ai-update-only allows update_note and nothing else" {
+    for tag in ["ai-update-only", "AI-Update-Only"] {
+        provide { http.Client.Stub(.empty()) } {
+            tag_note(NOTE, ["work", tag.clone()])
+            answer_calls("private")
+            for (tool, arguments) in calls(NOTE) {
+                let text = outcome(tool, arguments)
+                if tool == "update_note" { assert text == "The note was changed." } else { assert text.starts_with("refused: $tool was not sent") }
+            }
+            assert sent_calls().len() == 1 && sent_calls()[0].contains("update_note")
+            // It is not found either, even if Joplin returns it.
+            http.ClientStubCtrl.clear_routes()
+            tag_note(NOTE, [tag.clone()])
+            answer_search([result_of(NOTE, "private")])
+            assert outcome("search_notes", "{\"query\":\"\"}") == "{\"results\":[]}"
+        }
+    }
+}
+
+test "an update of a note which cannot be read tells nothing of it" {
+    let answers: Vec<(u16, str)> = [
+        (200, "{\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"private\"}],\"isError\":true}}"),
+        (200, "{\"id\":1,\"error\":{\"message\":\"private\"}}"), (500, "{\"error\":\"private\"}"),
+    ]
+    for (status, body) in answers {
+        provide { http.Client.Stub(.empty()) } {
+            tag_note(NOTE, ["ai-update-only"])
+            http.ClientStubCtrl.on_post("/mcp", status, body)
+            let text = outcome("update_note", "{\"id\":\"$NOTE\",\"append\":\"x\"}")
+            assert text.starts_with("refused") && !text.contains("private")
+            // With ai-read, the client may know the reason.
+            http.ClientStubCtrl.clear_routes()
+            tag_note(NOTE, ["ai-update-only", "ai-read"])
+            http.ClientStubCtrl.on_post("/mcp", status, body)
+            assert outcome("update_note", "{\"id\":\"$NOTE\",\"append\":\"x\"}").contains("private")
+        }
+    }
+}
+
+test "ai-read and ai-update-only add up" {
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["ai-read", "ai-update-only"])
+        answer_calls("content")
+        for (tool, arguments) in calls(NOTE) {
+            let is_allowed = tool != "delete_note" && tool != "manage_tags"
+            assert (outcome(tool, arguments) == "content") == is_allowed
+        }
     }
 }
 
@@ -306,7 +356,7 @@ test "the tags for access cannot be changed" {
     provide { http.Client.Stub(.empty()) } {
         tag_note(NOTE, ["ai-edit"])
         answer_calls("content")
-        for title in ["ai-read", "ai-edit", "AI-Edit", " ai-edit ", "\u{FEFF}ai-read", "ai-\u{200B}read"] {
+        for title in ["ai-read", "ai-edit", "AI-Edit", " ai-edit ", "\u{FEFF}ai-read", "ai-\u{200B}read", "ai-update-only", "AI-Update-Only "] {
             for argument in ["add", "remove"] {
                 let text = outcome("manage_tags", "{\"note_id\":\"$NOTE\",\"$argument\":[\"done\",${std.json.encode(title)}]}")
                 assert text.contains("Only the user")

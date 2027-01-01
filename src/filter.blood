@@ -9,12 +9,18 @@ pub fn run_tool(config: Config, tool: str, arguments: str) -> mcp.Tool.Result ne
             if rule.target is .Query(_) { return search(config, given)? }
             let notes = note_ids(rule, given)?
             if tool == "manage_tags" { check_managed_tags(given)? }
-            check_tags(config, rule, notes)?
+            let access = check_tags(config, rule, notes)?
             // What was checked is sent, and not the text of the client, which another parser could understand in another way.
-            return call_tool(config, rule.tool, given, .Checked)?
+            let result = call_tool(config, rule.tool, given, access)?
+            if access == .Readable { return result }
+            // An error of Joplin can have headings of the note in it, for example.
+            if result.is_error() {
+                fail Problem { message: "Joplin refused the change. Its reason can have text of the note in it, which the tag $UPDATE_TAG does not allow to read." }
+            }
+            return mcp.Tool.Result.text("The note was changed.")
         }
     }
-    fail Problem { message: "The filter does not allow the tool $tool, because it is not about a note which could have the tag $READ_TAG or $EDIT_TAG." }
+    fail Problem { message: "The filter does not allow the tool $tool, because it is not about a note which could have the tag $READ_TAG, $EDIT_TAG or $UPDATE_TAG." }
 }
 
 /// The arguments, if they are what the schema of the tool says.
@@ -106,22 +112,27 @@ pub fn is_id(text: str) -> bool {
     true
 }
 
-priv fn check_tags(config: Config, rule: Rule, notes: Vec<str>) needs { http.Client } fails { Problem } {
+/// Fails if a note does not have the right tag. Otherwise it says whether the client may also read all of the notes.
+priv fn check_tags(config: Config, rule: Rule, notes: Vec<str>) -> Content needs { http.Client } fails { Problem } {
     let refused: Vec<str> = []
+    let content: Content = .Readable
     for id in notes {
-        if !allows(rule.access, note_tags(config, id)?) { refused.push(id.clone()) }
+        let tags = note_tags(config, id)?
+        if !allows(rule.access, tags) { refused.push(id.clone()) }
+        if !allows(.Read, tags) { content = .Hidden }
     }
-    if refused.is_empty() { return }
-    let tag = if rule.access == .Read { "$READ_TAG or $EDIT_TAG" } else { EDIT_TAG.clone() }
+    if refused.is_empty() { return content }
+    let tag = std.text.join(rule.access.tags(), " or ")
     // The same for a note which does not exist, so that nobody can find out which ones do.
     fail Problem { message: "${rule.tool} was not sent to Joplin. It needs the tag $tag, which is missing on: ${std.text.join(refused, ", ")}. Only the user can add it, in Joplin." }
 }
 
 /// Whether a note with these tags can be used in this way.
 pub fn allows(access: Access, tags: Vec<str>) -> bool {
-    for tag in tags {
-        if std.text.eq_ignore_ascii_case(tag, EDIT_TAG) { return true }
-        if access == .Read && std.text.eq_ignore_ascii_case(tag, READ_TAG) { return true }
+    for needed in access.tags() {
+        for tag in tags {
+            if std.text.eq_ignore_ascii_case(tag, needed) { return true }
+        }
     }
     false
 }
@@ -133,7 +144,7 @@ priv fn check_managed_tags(given: std.json.Value) fails { Problem } {
         let .List { items } = value else { fail Problem { message: "$argument has to be a list of tags" } }
         for i in 0..items.len() {
             let .Some(title) = items[i].as_str() else { fail Problem { message: "$argument has to be a list of tags" } }
-            if is_access_tag(title) { fail Problem { message: "Only the user can add or remove the tags $READ_TAG and $EDIT_TAG, in Joplin." } }
+            if is_access_tag(title) { fail Problem { message: "Only the user can add or remove the tags $READ_TAG, $EDIT_TAG and $UPDATE_TAG, in Joplin." } }
         }
     }
 }
@@ -147,5 +158,8 @@ pub fn is_access_tag(title: str) -> bool {
         if c > ' ' && c <= '~' { visible.push(c) }
     }
     let .Ok(text) = (try std.bytes.to_str(visible)) else { return true }
-    std.text.eq_ignore_ascii_case(text, READ_TAG) || std.text.eq_ignore_ascii_case(text, EDIT_TAG)
+    for tag in ACCESS_TAGS {
+        if std.text.eq_ignore_ascii_case(text, tag) { return true }
+    }
+    false
 }

@@ -1,6 +1,6 @@
 # joplain-mcp-filter
 
-Gives AI assistants access only to those notes in [Joplin](https://joplinapp.org) which have the tag `ai-read` or `ai-edit`.
+Gives AI assistants access only to those notes in [Joplin](https://joplinapp.org) which have the tag `ai-read`, `ai-edit` or `ai-update-only`.
 
 Joplin has an MCP server built in, but that gives a client access to all notes. This filter sits in front of it: it checks the tags of a note before
 every call, and only passes the call on if the note has the right one. It is written in [Blood](https://github.com/anomalyco/blood).
@@ -25,14 +25,16 @@ with a tag.
 ### Requirements
 
 1. **Language:** the filter is written in Blood.
-2. **Tags:** there are two, and the user sets them in Joplin.
+2. **Tags:** there are three, and the user sets them in Joplin.
 
    | Tag | Allows |
    | --- | --- |
    | `ai-read` | Finding and reading the note |
-   | `ai-edit` | Changing the note, and finding and reading it |
+   | `ai-edit` | Changing and deleting the note and managing its tags, and finding and reading it |
+   | `ai-update-only` | Only `update_note`. No deletion, no managing of tags, and neither finding nor reading the note |
 
-   As in Joplin, upper and lower case do not matter.
+   A note can have several of them, which then add up: `ai-read` together with `ai-update-only` allows to find, read and update it. As in Joplin, upper and lower
+   case do not matter.
 3. **Check before every call:** the filter asks Joplin for the tags of the note right before it passes on a call, and keeps nothing. So a tag which the user
    takes away counts from the next call on.
 4. **Refused calls are not sent:** without the tag, the client gets an error which says what is missing. If a call is about several notes, all of them need the
@@ -40,32 +42,34 @@ with a tag.
 5. **Closed by default:** only the tools in the table below exist. A call is also refused if the tags cannot be read, if an ID is not one of Joplin
    (32 hexadecimal digits in lower case), or if an argument is unknown, missing, there twice or of the wrong type, also inside of another argument. What the
    filter checked is what it sends: it writes the message to Joplin itself and never passes on that of the client.
-6. **Search finds only notes with a tag:** the filter puts the tag into every search which it sends, so there is one for `ai-read` and one for `ai-edit`. It then
+6. **Search finds only notes which can be read:** the filter puts the tag into every search which it sends, so there is one for `ai-read` and one for `ai-edit`. It then
    asks for the tags of every result before it returns it and drops those without one, because Joplin does not always heed a tag in a search. The client gets only known fields
    of the results, and neither the number of matches nor an error text of Joplin, which could tell something about other notes. `any:`, which would
    make the tag optional, is refused everywhere in a query, also in quotation marks.
-7. **Tags for access belong to the user:** `manage_tags` can neither add nor remove `ai-read` and `ai-edit`. That also holds for titles which only
+7. **Tags for access belong to the user:** `manage_tags` can neither add nor remove `ai-read`, `ai-edit` and `ai-update-only`. That also holds for titles which only
    look like them, because of spaces or characters which are not ASCII.
-8. **Local:** the filter connects only to `127.0.0.1`, which is where Joplin listens. It does not follow redirects.
-9. **The token stays hidden:** the token of Joplin never appears in an error or a log. The filter takes it out of what
+8. **Updating shows nothing:** if a note can be updated but not read, the client only gets to know whether it was changed. Texts of Joplin stay out of the answer,
+   because its errors can have headings of the note in them.
+9. **Local:** the filter connects only to `127.0.0.1`, which is where Joplin listens. It does not follow redirects.
+10. **The token stays hidden:** the token of Joplin never appears in an error or a log. The filter takes it out of what
    Joplin answers, too.
-10. **Transport:** MCP over stdin and stdout for the client. Logs and errors at the start go to stderr.
-11. **Version:** the filter has a version number. `--version` and `--help` print it on stdout. Without an option, when the filter
+11. **Transport:** MCP over stdin and stdout for the client. Logs and errors at the start go to stderr.
+12. **Version:** the filter has a version number. `--version` and `--help` print it on stdout. Without an option, when the filter
     serves a client, it is the first line on stderr.
-12. **Settings:** they are environment variables or come from a file `.env`, on Windows and on Linux.
-13. **Builds:** GitHub builds and tests every pull request and `main` for Windows and Linux on x86-64, and offers both programs as artifacts.
+13. **Settings:** they are environment variables or come from a file `.env`, on Windows and on Linux.
+14. **Builds:** GitHub builds and tests every pull request and `main` for Windows and Linux on x86-64, and offers both programs as artifacts.
 
 ### Tools
 
 They have the names and arguments of those in Joplin. `search_notes` takes the filters of Joplin such as `notebook:"Work"` or `updated:day-7`, except `any:`.
-An empty `query` finds all notes with a tag.
+An empty `query` finds all notes with `ai-read` or `ai-edit`.
 
 | Tool | Needs the tag | About |
 | --- | --- | --- |
 | `search_notes` | `ai-read` or `ai-edit` | Only notes with the tag are found, 20 by default and 50 at most |
 | `read_note` | `ai-read` or `ai-edit` | The note `id` |
 | `read_notes` | `ai-read` or `ai-edit` | Every note in `ids`, 20 at most |
-| `update_note` | `ai-edit` | The note `id` |
+| `update_note` | `ai-edit` or `ai-update-only` | The note `id` |
 | `delete_note` | `ai-edit` | The note `id`, which goes to the trash |
 | `manage_tags` | `ai-edit` | The note `note_id` |
 
@@ -78,7 +82,7 @@ The other tools of Joplin are not about a note which could have a tag, so the fi
 | `create_note`, `create_notebook` | What does not exist yet has no tag. |
 | `read_image` | An attachment has no tags. |
 
-The assistant finds the ID of a note with `search_notes`. You can also give it one: in Joplin, *Copy external link* in the menu of a note gives a link with the ID
+The assistant finds the ID of a note with `search_notes`. You can also give it one, which a note with only `ai-update-only` needs: in Joplin, *Copy external link* in the menu of a note gives a link with the ID
 at its end.
 
 ### Limits
@@ -88,6 +92,8 @@ at its end.
 - Joplin has no way to check a tag and run a tool in one step. If a tag is taken away in the moment between both, the call still runs.
 - Do not write the token of Joplin into a note with one of the tags. The filter replaces it with `(hidden)`, but not if a client reads the note in pieces which
   have only a part of it.
+- `update_note` can replace the whole text of a note, so `ai-update-only` does not protect what is in it. Joplin keeps older versions in the history of a note, if
+  that is switched on. Whether `replace_text` worked also tells if a text is in the note.
 - If the full-text search of Joplin is switched off, it ignores the tag in a search. Then notes without a tag take up places among the results before the filter
   drops them, and the client can get fewer results than there are.
 - `read_note` also returns the name of the notebook and all tags of the note.
@@ -108,7 +114,7 @@ that folder.
 | Call | Effect |
 | --- | --- |
 | `joplain-mcp-filter` | Runs the filter until the client closes stdin |
-| `joplain-mcp-filter --version` | Prints the version, for example `joplain-mcp-filter 0.1.0` |
+| `joplain-mcp-filter --version` | Prints the version, for example `joplain-mcp-filter 0.2.0` |
 | `joplain-mcp-filter --help` | Prints a short help |
 
 ## Set up
@@ -119,7 +125,7 @@ that folder.
 2. Under *AI*, tick *Enable MCP server*.
 3. In its *Tools* section, allow the tools which you want to use. The filter cannot do more than what is allowed there. `read_notes` belongs to the setting of
    `read_note`.
-4. Give the tag `ai-read` or `ai-edit` to the notes which the assistant may use.
+4. Give the tag `ai-read`, `ai-edit` or `ai-update-only` to the notes which the assistant may use.
 
 If the MCP server of Joplin is already in the configuration of your AI client, remove it there. Otherwise the client can go around the filter.
 
@@ -187,7 +193,7 @@ first two differ.
 | `src/config.blood` | The settings, from the environment and from `.env` |
 | `src/tools.blood` | The tools which exist, and the tag which each of them needs |
 | `src/filter.blood` | The decision whether a call is passed on |
-| `src/search.blood` | The search for notes with a tag |
+| `src/search.blood` | The search for notes which can be read |
 | `src/joplin.blood` | Requests to Joplin: the tags of a note, and the calls of its MCP server |
 | `src/filter_tests.blood` | The tests |
 | `tools/smoke.mjs` | Runs the finished program against a simulated Joplin |
