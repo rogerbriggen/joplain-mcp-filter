@@ -176,6 +176,39 @@ test "arguments which could mean another note are refused before anything is sen
     }
 }
 
+test "arguments in an argument are checked, too" {
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["ai-edit"])
+        answer_calls("content")
+        for more in [
+            "\"replace_text\":{\"find\":\"a\",\"replace\":\"b\",\"note_id\":\"$OTHER\"}", "\"replace_text\":{\"find\":\"a\",\"find\":\"b\",\"replace\":\"c\"}",
+            "\"replace_text\":\"a\"", "\"section_edit\":{\"section\":{\"id\":\"$OTHER\"},\"mode\":\"append\",\"text\":\"x\"}", "\"title\":{}", "\"title\":null",
+            "\"todo_completed\":\"true\"",
+        ] {
+            assert outcome("update_note", "{\"id\":\"$NOTE\",$more}").starts_with("refused")
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        let good = "{\"id\":\"$NOTE\",\"title\":\"t\",\"section_edit\":{\"section\":\"0\",\"mode\":\"append\",\"text\":\"x\"},\"todo_completed\":true}"
+        assert outcome("update_note", good) == "content"
+        assert sent_calls()[0].contains(good)
+        assert outcome("read_note", "{\"id\":\"$NOTE\",\"offset\":5,\"outline\":false}") == "content"
+    }
+}
+
+test "the token is hidden in what the MCP server of Joplin answers" {
+    let address = "http://127.0.0.1:41184/mcp?token=$TOKEN"
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["ai-read"])
+        answer_calls("failed: $address")
+        assert outcome("read_note", "{\"id\":\"$NOTE\"}") == "failed: http://127.0.0.1:41184/mcp?token=(hidden)"
+        http.ClientStubCtrl.clear_routes()
+        tag_note(NOTE, ["ai-read"])
+        http.ClientStubCtrl.on_post("/mcp", 200, "{\"error\":{\"code\":-32603,\"message\":\"failed: $address\"}}")
+        let text = outcome("read_note", "{\"id\":\"$NOTE\"}")
+        assert text.contains("(hidden)") && !text.contains(TOKEN)
+    }
+}
+
 test "the tags for access cannot be changed" {
     provide { http.Client.Stub(.empty()) } {
         tag_note(NOTE, ["ai-edit"])

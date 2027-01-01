@@ -76,8 +76,8 @@ pub fn rules() -> Vec<Rule> {
                 ("body", r#"{"type":"string","description":"The new body, which replaces the whole old one"}"#),
                 ("append", r#"{"type":"string","description":"Text to add at the end of the body"}"#),
                 ("prepend", r#"{"type":"string","description":"Text to add at the start of the body"}"#),
-                ("replace_text", r#"{"type":"object","description":"Replace a text which is in the body exactly once","properties":{"find":{"type":"string"},"replace":{"type":"string"}},"required":["find","replace"]}"#),
-                ("section_edit", r#"{"type":"object","description":"Change one section. Not together with body, append, prepend or replace_text.","properties":{"section":{"type":"string","description":"A path from the outline such as 1.2, or the text of a heading. 0 is the text before the first heading."},"expected_heading":{"type":"string","description":"The section_heading which read_note returned for this path. Needed for every path except 0."},"mode":{"type":"string","enum":["append","replace"],"description":"append adds the text after the text of the section and before its subsections. replace replaces everything under the heading, subsections included, and keeps the heading."},"text":{"type":"string"}},"required":["section","mode","text"]}"#),
+                ("replace_text", r#"{"type":"object","description":"Replace a text which is in the body exactly once","properties":{"find":{"type":"string"},"replace":{"type":"string"}},"required":["find","replace"],"additionalProperties":false}"#),
+                ("section_edit", r#"{"type":"object","description":"Change one section. Not together with body, append, prepend or replace_text.","properties":{"section":{"type":"string","description":"A path from the outline such as 1.2, or the text of a heading. 0 is the text before the first heading."},"expected_heading":{"type":"string","description":"The section_heading which read_note returned for this path. Needed for every path except 0."},"mode":{"type":"string","enum":["append","replace"],"description":"append adds the text after the text of the section and before its subsections. replace replaces everything under the heading, subsections included, and keeps the heading."},"text":{"type":"string"}},"required":["section","mode","text"],"additionalProperties":false}"#),
                 ("notebook_id", r#"{"type":"string","description":"Move the note to the notebook with this ID"}"#),
                 ("todo_completed", r#"{"type":"boolean","description":"Whether a to-do is done"}"#),
             ]
@@ -111,13 +111,17 @@ pub fn Target.argument(t: Target) -> str {
     }
 }
 
-priv fn Rule.to_tool(r: Rule) -> mcp.Tool fails { mcp.Error } {
+/// The JSON schema of all arguments. The client gets it, and every call is checked with it.
+pub fn Rule.schema(r: Rule) -> str {
     let properties: Vec<str> = []
     for (name, schema) in r.arguments { properties.push("${std.json.encode(name)}:$schema") }
     let required = std.json.encode(r.target.argument())
-    let schema = "{\"type\":\"object\",\"properties\":{${std.text.join(properties, ",")}},\"required\":[$required],\"additionalProperties\":false}"
+    "{\"type\":\"object\",\"properties\":{${std.text.join(properties, ",")}},\"required\":[$required],\"additionalProperties\":false}"
+}
+
+priv fn Rule.to_tool(r: Rule) -> mcp.Tool fails { mcp.Error } {
     let tag = if r.access == .Read { "$READ_TAG or $EDIT_TAG" } else { EDIT_TAG.clone() }
-    mcp.Tool.new(r.tool.clone(), "${r.description} Needs the tag $tag on the note.", mcp.Schema.parse(schema)?)
+    mcp.Tool.new(r.tool.clone(), "${r.description} Needs the tag $tag on the note.", mcp.Schema.parse(r.schema())?)
         .with_annotations(mcp.Tool.Annotations {
             read_only_hint: .Some(r.access == .Read)
             destructive_hint: .Some(r.access == .Edit)

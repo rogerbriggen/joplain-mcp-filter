@@ -44,14 +44,14 @@ pub fn call_tool(config: Config, tool: str, arguments: std.json.Value) -> mcp.To
     let .Ok(answer) = (try std.json.Value.parse_bytes(response.bytes())) else {
         fail Problem { message: "Joplin did not answer with JSON. Is JOPLIN_PORT the port of its Web Clipper service?" }
     }
-    read_result(answer)?
+    read_result(config, answer)?
 }
 
-/// The texts of a result. The tools which are allowed return nothing else.
-priv fn read_result(answer: std.json.Value) -> mcp.Tool.Result fails { Problem } {
+/// The texts of a result, without the token. The tools which are allowed return nothing else.
+priv fn read_result(config: Config, answer: std.json.Value) -> mcp.Tool.Result fails { Problem } {
     if answer.get_view("error") is .Some(error) {
         let reason = if error.get_view("message") is .Some(m) { m.as_str() ?? "" } else { "" }
-        fail Problem { message: "Joplin could not run the call: $reason" }
+        fail Problem { message: "Joplin could not run the call: ${hide_token(reason, config)}" }
     }
     let unknown = "Joplin answered in a way which the filter does not understand. The call may have been carried out."
     let .Some(result) = answer.get_view("result") else { fail Problem { message: unknown } }
@@ -61,7 +61,7 @@ priv fn read_result(answer: std.json.Value) -> mcp.Tool.Result fails { Problem }
     for i in 0..items.len() {
         let .Some(text) = items[i].get_view("text") else { fail Problem { message: unknown } }
         let .Some(t) = text.as_str() else { fail Problem { message: unknown } }
-        content.push(.Text { text: t })
+        content.push(.Text { text: hide_token(t, config) })
     }
     let is_error = if result.get_view("isError") is .Some(flag) { flag.as_bool() ?? true } else { false }
     mcp.Tool.Result { content, status: if is_error { .Error } else { .Ok } }
@@ -97,5 +97,5 @@ priv fn refused_by_joplin(config: Config, response: http.ClientResponse) -> Prob
     Problem { message }
 }
 
-/// The description of an error can have the address in it.
+/// An error can have the address of the request in it, and the token is a part of that.
 pub fn hide_token(text: str, config: Config) -> str { text.replace(config.token, "(hidden)") }

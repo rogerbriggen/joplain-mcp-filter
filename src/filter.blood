@@ -16,19 +16,43 @@ pub fn run_tool(config: Config, tool: str, arguments: str) -> mcp.Tool.Result ne
     fail Problem { message: "The filter does not allow the tool $tool, because it is not about a note which could have the tag $READ_TAG or $EDIT_TAG." }
 }
 
-/// The arguments as an object, in which every name is known and there only once.
+/// The arguments, if they are what the schema of the tool says.
 priv fn read_arguments(rule: Rule, arguments: str) -> std.json.Value fails { Problem } {
     let .Ok(given) = (try std.json.Value.parse(arguments)) else { fail Problem { message: "The arguments are not valid JSON" } }
-    let .Object { keys, .. } = given else { fail Problem { message: "The arguments have to be an object" } }
-    for i in 0..keys.len() {
-        let is_known = false
-        for (name, _) in rule.arguments { is_known = is_known || name == keys[i] }
-        if !is_known { fail Problem { message: "${rule.tool} has no argument ${keys[i]}, or the filter does not know it" } }
-        for k in 0..i {
-            if keys[k] == keys[i] { fail Problem { message: "The argument ${keys[i]} is there twice" } }
+    let .Ok(schema) = (try std.json.Value.parse(rule.schema())) else { fail Problem { message: "${rule.tool} has a schema which is not valid" } }
+    check_value("The value of arguments", given, schema)?
+    given
+}
+
+/// Checks the types, and that every name in an object is known and there only once, at every level. Limits of numbers and
+/// the like are left to Joplin. A type which is not in this function is refused.
+priv fn check_value(name: str, value: std.json.Value, schema: std.json.Value) fails { Problem } {
+    let kind = if schema.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+    let is_right = match kind {
+        "string" => value.is_str(),
+        "boolean" => value.is_bool(),
+        "integer" => value.is_number(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        _ => false,
+    }
+    if !is_right { fail Problem { message: "$name has to be of the type $kind" } }
+    if value is .List { items } {
+        let .Some(item_schema) = schema.get_view("items") else { fail Problem { message: "$name cannot be checked" } }
+        for i in 0..items.len() { check_value("Every entry of $name", items[i], item_schema)? }
+    }
+    if value is .Object { keys, values } {
+        let .Some(known) = schema.get_view("properties") else { fail Problem { message: "$name cannot be checked" } }
+        for i in 0..keys.len() {
+            for k in 0..i {
+                if keys[k] == keys[i] { fail Problem { message: "The argument ${keys[i]} is there twice" } }
+            }
+            let .Some(property) = known.get_view(keys[i]) else {
+                fail Problem { message: "There is no argument ${keys[i]}, or the filter does not know it" }
+            }
+            check_value(keys[i], values[i], property)?
         }
     }
-    given
 }
 
 /// The notes which the call is about, at least one.

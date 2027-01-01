@@ -37,13 +37,15 @@ tag. Otherwise the client gets an error, and the MCP server of Joplin does not s
 4. **Refused calls are not sent:** without the tag, the client gets an error which says what is missing. If a call is about several notes, all of them need the
    tag, or nothing is sent.
 5. **Closed by default:** only the tools in the table below exist. A call is also refused if the tags cannot be read, if the ID is not one of Joplin
-   (32 digits and lower case letters, hexadecimal), if an argument is unknown or if it is there twice. What the filter checked is what it sends: it writes the
+   (32 digits and lower case letters, hexadecimal), if an argument is unknown, is there twice or has the wrong type, also inside of another argument. What the filter checked is what it sends: it writes the
    message to Joplin itself and never passes on that of the client.
 6. **Tags for access belong to the user:** `manage_tags` can neither add nor remove `ai-read` and `ai-edit`.
 7. **Local:** the filter connects only to `127.0.0.1`, which is where Joplin listens. It does not follow redirects.
-8. **The token stays hidden:** the token of Joplin never appears in an answer, an error or a log.
+8. **The token stays hidden:** the token of Joplin never appears in an answer, an error or a log. If it is in the text of a
+   note, the answer has `(hidden)` instead.
 9. **Transport:** MCP over stdin and stdout for the client. Logs and errors at the start go to stderr.
-10. **Version:** the filter has a version number. `--version` prints it, and it is the first line on stderr at every start.
+10. **Version:** the filter has a version number. `--version` and `--help` print it on stdout. Without an option, when the filter
+    serves a client, it is the first line on stderr.
 11. **Settings:** they are environment variables or come from a file `.env`, on Windows and on Linux.
 12. **Builds:** GitHub builds and tests every pull request and `main` for Windows and Linux on x86-64, and offers both programs as artifacts.
 
