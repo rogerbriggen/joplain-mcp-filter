@@ -57,6 +57,13 @@ priv fn check_value(name: str, value: std.json.Value, schema: std.json.Value) fa
             }
             check_value(keys[i], values[i], property)?
         }
+        // Without replace, for example, Joplin would delete the text which replace_text finds.
+        if schema.get_view("required") is .Some(required) {
+            for i in 0..required.len() {
+                let needed = if required.at_view(i) is .Some(n) { n.as_str() ?? "" } else { "" }
+                if value.get_view(needed).is_none() { fail Problem { message: "The argument $needed is missing" } }
+            }
+        }
     }
 }
 

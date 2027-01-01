@@ -49,11 +49,14 @@ pub fn call_tool(config: Config, tool: str, arguments: std.json.Value) -> mcp.To
 
 /// The texts of a result, without the token. The tools which are allowed return nothing else.
 priv fn read_result(config: Config, answer: std.json.Value) -> mcp.Tool.Result fails { Problem } {
+    let unknown = "Joplin answered in a way which the filter does not understand. The call may have been carried out."
+    // The ID is that of the message in `call_tool`.
+    let is_ours = if answer.get_view("id") is .Some(id) { id.as_u64() == .Some(1) } else { false }
+    if !is_ours { fail Problem { message: unknown } }
     if answer.get_view("error") is .Some(error) {
         let reason = if error.get_view("message") is .Some(m) { m.as_str() ?? "" } else { "" }
         fail Problem { message: "Joplin could not run the call: ${hide_token(reason, config)}" }
     }
-    let unknown = "Joplin answered in a way which the filter does not understand. The call may have been carried out."
     let .Some(result) = answer.get_view("result") else { fail Problem { message: unknown } }
     let .Some(list) = result.get_view("content") else { fail Problem { message: unknown } }
     let .List { items } = list else { fail Problem { message: unknown } }

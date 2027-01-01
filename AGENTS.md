@@ -26,7 +26,8 @@ For changes which are committed already, use `--base main` instead of `--uncommi
 - **When in doubt, refuse.** A call goes to the MCP server of Joplin only through `run_tool` in `src/filter.blood`, after the tags of every note in it were
   checked. Nothing else may call `call_tool` in `src/joplin.blood`.
 - A new tool or argument needs an entry in `src/tools.blood` and a decision about which note it is about. If it is about none, it does not get in.
-- Never write the token of Joplin or the content of a note to a log, an error message, a test or a commit.
+- Never write the token of Joplin or the content of a note to a log, a test or a commit, and never the token to an error message. What Joplin itself answers
+  to a call, also an error, goes to the client without the token: the tags were checked before, so the client may read that note.
 - The language is [Blood](https://github.com/anomalyco/blood), which changes a lot. Look things up with `blood guide` and `blood show --docs` instead of
   guessing.
 - `blood check`, `blood lint` and `blood test` have to pass.

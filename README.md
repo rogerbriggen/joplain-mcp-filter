@@ -36,9 +36,9 @@ tag. Otherwise the client gets an error, and the MCP server of Joplin does not s
    takes away counts from the next call on.
 4. **Refused calls are not sent:** without the tag, the client gets an error which says what is missing. If a call is about several notes, all of them need the
    tag, or nothing is sent.
-5. **Closed by default:** only the tools in the table below exist. A call is also refused if the tags cannot be read, if the ID is not one of Joplin
-   (32 digits and lower case letters, hexadecimal), if an argument is unknown, is there twice or has the wrong type, also inside of another argument. What the filter checked is what it sends: it writes the
-   message to Joplin itself and never passes on that of the client.
+5. **Closed by default:** only the tools in the table below exist. A call is also refused if the tags cannot be read, if an ID is not one of Joplin
+   (32 hexadecimal digits in lower case), or if an argument is unknown, missing, there twice or of the wrong type, also inside of another argument. What the
+   filter checked is what it sends: it writes the message to Joplin itself and never passes on that of the client.
 6. **Tags for access belong to the user:** `manage_tags` can neither add nor remove `ai-read` and `ai-edit`.
 7. **Local:** the filter connects only to `127.0.0.1`, which is where Joplin listens. It does not follow redirects.
 8. **The token stays hidden:** the token of Joplin never appears in an error or a log. The filter takes it out of what

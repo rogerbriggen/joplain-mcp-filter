@@ -182,7 +182,7 @@ test "arguments in an argument are checked, too" {
         answer_calls("content")
         for more in [
             "\"replace_text\":{\"find\":\"a\",\"replace\":\"b\",\"note_id\":\"$OTHER\"}", "\"replace_text\":{\"find\":\"a\",\"find\":\"b\",\"replace\":\"c\"}",
-            "\"replace_text\":\"a\"", "\"section_edit\":{\"section\":{\"id\":\"$OTHER\"},\"mode\":\"append\",\"text\":\"x\"}", "\"title\":{}", "\"title\":null",
+            "\"replace_text\":\"a\"", "\"replace_text\":{\"find\":\"a\"}", "\"section_edit\":{\"section\":\"0\",\"mode\":\"append\"}", "\"section_edit\":{\"section\":{\"id\":\"$OTHER\"},\"mode\":\"append\",\"text\":\"x\"}", "\"title\":{}", "\"title\":null",
             "\"todo_completed\":\"true\"", "\"notebook_id\":\"\"", "\"notebook_id\":\"Work\"",
         ] {
             assert outcome("update_note", "{\"id\":\"$NOTE\",$more}").starts_with("refused")
@@ -205,7 +205,7 @@ test "the token is hidden in what the MCP server of Joplin answers" {
         assert outcome("read_note", "{\"id\":\"$NOTE\"}") == "failed: http://127.0.0.1:41184/mcp?token=(hidden)"
         http.ClientStubCtrl.clear_routes()
         tag_note(NOTE, ["ai-read"])
-        http.ClientStubCtrl.on_post("/mcp", 200, "{\"error\":{\"code\":-32603,\"message\":\"failed: $address\"}}")
+        http.ClientStubCtrl.on_post("/mcp", 200, "{\"id\":1,\"error\":{\"code\":-32603,\"message\":\"failed: $address\"}}")
         let text = outcome("read_note", "{\"id\":\"$NOTE\"}")
         assert text.contains("(hidden)") && !text.contains(TOKEN)
     }
@@ -236,7 +236,7 @@ test "an error of Joplin stays one" {
         let result = run_tool(config(), "read_note", "{\"id\":\"$NOTE\"}")?
         assert result.is_error() && result.content[0] == .Text { text: "Note not found" }
     }
-    let answers: Vec<(u16, str)> = [(200, "{\"error\":{\"code\":-32603,\"message\":\"Internal\"}}"), (200, "{}"), (200, "[]"), (200, "no JSON"), (403, "{\"error\":\"Forbidden\"}")]
+    let answers: Vec<(u16, str)> = [(200, "{\"id\":1,\"error\":{\"code\":-32603,\"message\":\"Internal\"}}"), (200, "{\"id\":1}"), (200, "{\"id\":2,\"result\":{\"content\":[]}}"), (200, "{\"result\":{\"content\":[]}}"), (200, "[]"), (200, "no JSON"), (403, "{\"error\":\"Forbidden\"}")]
     for (status, body) in answers {
         provide { http.Client.Stub(.empty()) } {
             tag_note(NOTE, ["ai-edit"])
