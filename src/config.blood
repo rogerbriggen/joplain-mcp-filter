@@ -2,7 +2,7 @@
 namespace joplain_mcp_filter
 
 /// Every setting. Nothing else is taken from the file.
-priv const SETTINGS: [str; 2] = ["JOPLIN_TOKEN", "JOPLIN_PORT"]
+priv const SETTINGS: [str; 4] = ["JOPLIN_TOKEN", "JOPLIN_PORT", "MCP_LISTEN", "MCP_TOKEN"]
 
 /// Where the Web Clipper service of Joplin listens, unless the user changed it.
 priv const DEFAULT_PORT: u16 = 41184
@@ -15,6 +15,8 @@ pub struct Config {
     /// The port on 127.0.0.1. There is no setting for another computer, because Joplin only listens there.
     pub port: u16
     pub token: str
+    /// What clients over TCP have to send. It is here so that it can be hidden, also if the filter runs over stdin.
+    pub client_token: Option<str>
 }
 
 /// The folder of the program, or `None` if the system does not tell it. Then there are only the environment variables.
@@ -69,7 +71,12 @@ pub fn Config.from_env() -> Config needs { std.sys.Env } fails { Problem } {
         let is_plain = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
         if !is_plain { fail Problem { message: "JOPLIN_TOKEN can only have letters, digits, - and _" } }
     }
-    Config { port: read_port()?, token }
+    let client_token = setting("MCP_TOKEN")
+    // It cannot be used for TCP then, and hiding a short text would only garble the notes.
+    if client_token is .Some(t) {
+        if t.len() < MIN_TOKEN { client_token = .None }
+    }
+    Config { port: read_port()?, token, client_token }
 }
 
 priv fn read_port() -> u16 needs { std.sys.Env } fails { Problem } {
@@ -82,7 +89,7 @@ priv fn read_port() -> u16 needs { std.sys.Env } fails { Problem } {
 }
 
 /// An empty variable counts as a missing one, because MCP clients often cannot leave one out.
-priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+pub fn setting(name: str) -> Option<str> needs { std.sys.Env } {
     let value = (std.sys.Env.var(name) ?? "").trim()
     if value.is_empty() { .None } else { .Some(value) }
 }

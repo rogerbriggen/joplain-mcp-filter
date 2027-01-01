@@ -4,7 +4,7 @@ priv const NOTE: str = "0123456789abcdef0123456789abcdef"
 priv const OTHER: str = "fedcba9876543210fedcba9876543210"
 priv const TOKEN: str = "test-token"
 
-priv fn config() -> Config { Config { port: 41184, token: TOKEN.clone() } }
+priv fn config() -> Config { Config { port: 41184, token: TOKEN.clone(), client_token: .None } }
 
 /// Gives a note these tags in the simulated Joplin.
 priv fn tag_note(id: str, tags: [str]) needs { http.ClientStubCtrl } {
@@ -442,4 +442,113 @@ test "wrong settings are refused without showing them" {
 
 test "the version is in the banner" {
     assert banner() == "joplain-mcp-filter $VERSION"
+}
+
+priv const CLIENT_TOKEN: str = "client-token-with-40-characters-abcdefgh"
+priv const JOPLIN_TOKEN: str = "joplin-token-with-40-characters-abcdefgh"
+
+priv fn read_listen(address: str, token: str) -> Option<Listen> fails { Problem } {
+    let pairs = [("JOPLIN_TOKEN", JOPLIN_TOKEN.clone()), ("MCP_LISTEN", address.clone()), ("MCP_TOKEN", token.clone())]
+    let .Ok(map) = (try std.sys.EnvMap.from(pairs)) else { fail Problem { message: "bad test" } }
+    provide { std.sys.Env.Fixed(move map) } { Listen.from_env()? }
+}
+
+test "the TCP endpoint needs an address and a token of its own which is hard to guess" {
+    assert read_listen("", "")?.is_none()
+    let .Some(listen) = read_listen("127.0.0.1:8766", CLIENT_TOKEN)? else { fail Problem { message: "no endpoint" } }
+    assert listen.address.text() == "127.0.0.1" && listen.port == 8766 && listen.token == CLIENT_TOKEN
+    for address in ["8766", "localhost:8766", "127.0.0.1", "127.0.0.1:", "127.0.0.1:65536", "127.0.0.1:1:2", ":8766"] {
+        assert (try read_listen(address, CLIENT_TOKEN)).is_err()
+    }
+    for token in ["", "short", "0123456789abcdef 0123456789abcdef", "0123456789abcdef0123456789abcdeä", JOPLIN_TOKEN, "${JOPLIN_TOKEN}0", "joplin-token-with-40-characters-abcd"] {
+        assert (try read_listen("127.0.0.1:8766", token)).is_err()
+    }
+}
+
+/// A message as a client sends it, without the token.
+priv fn post(body: str) -> http.TestReq {
+    http.TestReq.post(MCP_PATH).host("127.0.0.1:8766").header("Accept", "application/json, text/event-stream").body_json(body)
+}
+
+priv const INITIALIZE: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}"
+
+test "the TCP endpoint answers only with the right token" {
+    let clients = new_clients()?
+    defer std.sync.Shared.release_mutex(move clients)
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Live, std.sys.Random.Live, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        provide { McpExchange(clients, config(), CLIENT_TOKEN.clone()) } {
+            for request in [
+                post(INITIALIZE), post(INITIALIZE).bearer("wrong"), post(INITIALIZE).bearer("${CLIENT_TOKEN}0"), post(INITIALIZE).bearer(TOKEN),
+                post(INITIALIZE).header("Authorization", "Basic $CLIENT_TOKEN"), http.TestReq.delete(MCP_PATH).host("127.0.0.1"),
+            ] {
+                let answer = http.call_exchange(request)
+                assert answer.status == 401
+                let text = (try std.text.from_utf8_slice(answer.body)).ok().unwrap_or("")
+                assert !text.contains(CLIENT_TOKEN) && !text.contains(TOKEN)
+            }
+            // A page in a browser is refused even if it knows the token.
+            assert http.call_exchange(post(INITIALIZE).bearer(CLIENT_TOKEN).header("Origin", "http://localhost")).status == 403
+            assert http.call_exchange(http.TestReq.get(MCP_PATH).host("127.0.0.1").bearer(CLIENT_TOKEN)).status == 405
+            assert http.call_exchange(http.TestReq.get("/").host("127.0.0.1").bearer(CLIENT_TOKEN)).status == 404
+            assert std.sync.Shared.with_mutex(clients) { mut c => c.server.session_count() } == 0
+            assert http.call_exchange(post(INITIALIZE).bearer(CLIENT_TOKEN)).status == 200
+            assert std.sync.Shared.with_mutex(clients) { mut c => c.server.session_count() } == 1
+        }
+    }
+}
+
+test "calls over TCP go through the filter, and only so many at once" {
+    let clients = new_clients()?
+    defer std.sync.Shared.release_mutex(move clients)
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["ai-read"])
+        tag_note(OTHER, ["work"])
+        answer_calls("content")
+        assert call_within_limit(clients, config(), "read_note", "{\"id\":\"$NOTE\"}").status == .Ok
+        assert call_within_limit(clients, config(), "read_note", "{\"id\":\"$OTHER\"}").status == .Error
+        assert call_within_limit(clients, config(), "delete_note", "{\"id\":\"$NOTE\"}").status == .Error
+        assert sent_calls().len() == 1
+        assert std.sync.Shared.with_mutex(clients) { mut c => c.joplin_calls } == 0
+
+        std.sync.Shared.with_mutex(clients) { mut c => c.joplin_calls = MAX_JOPLIN_CALLS }
+        let before = http.ClientStubCtrl.request_count()
+        assert call_within_limit(clients, config(), "read_note", "{\"id\":\"$NOTE\"}").status == .Error
+        assert http.ClientStubCtrl.request_count() == before
+        assert std.sync.Shared.with_mutex(clients) { mut c => c.joplin_calls } == MAX_JOPLIN_CALLS
+    }
+}
+
+/// The settings with these values, as the program reads them for every transport.
+priv fn read_config(client_token: str) -> Config fails { Problem } {
+    let .Ok(map) = (try std.sys.EnvMap.from([("JOPLIN_TOKEN", TOKEN.clone()), ("MCP_TOKEN", client_token.clone())])) else { fail Problem { message: "bad test" } }
+    provide { std.sys.Env.Fixed(move map) } { Config.from_env()? }
+}
+
+test "the token of the clients is hidden, also over stdin and in errors of the filter" {
+    let config = read_config(CLIENT_TOKEN)?
+    assert read_config("short")?.client_token.is_none()
+    let text = "a $CLIENT_TOKEN b $TOKEN"
+    let result = "{\"content\":[{\"type\":\"text\",\"text\":\"$text\"}]"
+    let answers: Vec<(u16, str)> = [
+        (200, "{\"id\":1,\"result\":$result}}"), (200, "{\"id\":1,\"result\":$result,\"isError\":true}}"),
+        (200, "{\"id\":1,\"error\":{\"message\":\"$text\"}}"), (500, "{\"error\":\"$text\"}"),
+    ]
+    for (status, body) in answers {
+        provide { http.Client.Stub(.empty()) } {
+            tag_note(NOTE, ["ai-read"])
+            http.ClientStubCtrl.on_post("/mcp", status, body)
+            let .Text { text: shown } = answer_call(config, "read_note", "{\"id\":\"$NOTE\"}").content[0] else { fail Problem { message: "no text" } }
+            assert shown.contains("a (hidden) b (hidden)")
+        }
+    }
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["ai-read"])
+        answer_search([result_of(NOTE, CLIENT_TOKEN)])
+        let .Text { text: shown } = answer_call(config, "search_notes", "{\"query\":\"a\"}").content[0] else { fail Problem { message: "no text" } }
+        assert shown.contains("(hidden)") && !shown.contains(CLIENT_TOKEN)
+        for name in [CLIENT_TOKEN, TOKEN] {
+            let .Text { text: refusal } = answer_call(config, "read_note", "{\"id\":\"$NOTE\",\"$name\":1}").content[0] else { fail Problem { message: "no text" } }
+            assert refusal.contains("(hidden)") && !refusal.contains(name)
+        }
+    }
 }

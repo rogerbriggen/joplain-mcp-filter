@@ -1,4 +1,4 @@
-/// The program: an MCP server on stdin and stdout, which asks the one of Joplin.
+/// The program: an MCP server on stdin and stdout, or on a TCP port, which asks the one of Joplin.
 namespace joplain_mcp_filter
 
 priv const HELP: str = """
@@ -6,8 +6,8 @@ priv const HELP: str = """
 
     Usage: joplain-mcp-filter [--version | --help]
 
-    Without an option it serves a client over stdin and stdout.
-    JOPLIN_TOKEN and JOPLIN_PORT are environment variables, or in the file .env next to the program.
+    Without an option it serves a client over stdin and stdout, or several over TCP if MCP_LISTEN is set.
+    JOPLIN_TOKEN, JOPLIN_PORT, MCP_LISTEN and MCP_TOKEN are environment variables, or in the file .env next to the program.
     """
 
 pub fn main() -> u8 {
@@ -18,13 +18,16 @@ pub fn main() -> u8 {
         std.sys.Stdio.eprintln(banner())
         try {
             let env = read_env(program_folder())?
-            let config = provide { std.sys.Env.Fixed(move env) } { Config.from_env()? }
+            let (config, listen) = provide { std.sys.Env.Fixed(move env) } { (Config.from_env()?, Listen.from_env()?) }
             // Joplin is on this computer and has no TLS.
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { serve(config)? }
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                if listen is .Some(l) { serve_tcp(config, l)? } else { serve(config)? }
+            }
             0
         } catch {
             Problem { message } => { std.sys.Stdio.eprintln("$NAME: $message"); 1 }
             mcp.Error { message, .. } => { std.sys.Stdio.eprintln("$NAME: $message"); 1 }
+            mcp.http.Error { message, .. } => { std.sys.Stdio.eprintln("$NAME: $message"); 1 }
             mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln("$NAME: $message"); 1 }
         }
     }
@@ -44,20 +47,30 @@ priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
     try { std.sys.Stdio.write_out(text)?; 0 } catch { std.sys.IoError { .. } => 1 }
 }
 
-/// Answers calls until the client closes stdin.
-priv fn serve(config: Config) needs { std.sys.Stdio, http.Client } fails { mcp.Error, mcp.stdio.Error } {
+/// What a client is told at the start, over every transport.
+pub fn session_config() -> mcp.Session.Config {
     let settings = mcp.Session.Config.new(NAME.clone(), VERSION.clone())
     settings.instructions = .Some(INSTRUCTIONS)
-    let session = mcp.Session.new(settings, catalog()?)?
+    settings
+}
+
+/// A refusal is a result, too, so that the model sees the reason.
+pub fn answer_call(config: Config, tool: str, arguments: str) -> mcp.Tool.Result needs { http.Client } {
+    match try run_tool(config, tool, arguments) {
+        .Ok(answer) => answer,
+        // It can repeat the name of an argument, for example.
+        .Err(problem) => mcp.Tool.Result.error(hide_token(problem.message, config)),
+    }
+}
+
+/// Answers calls until the client closes stdin.
+priv fn serve(config: Config) needs { std.sys.Stdio, http.Client } fails { mcp.Error, mcp.stdio.Error } {
+    let session = mcp.Session.new(session_config(), catalog()?)?
     let runner = mcp.stdio.Runner.new()
     while runner.next(mut session)? is .Some(event) {
         match move event {
             .CallTool(call) => {
-                // A refusal is a result, too, so that the model sees the reason.
-                let result = match try run_tool(config, call.name, call.arguments_raw) {
-                    .Ok(answer) => answer,
-                    .Err(problem) => mcp.Tool.Result.error(problem.message),
-                }
+                let result = answer_call(config, call.name, call.arguments_raw)
                 let _ = session.reply_tool(call.id, move result)
             }
             _ => ()
