@@ -39,7 +39,7 @@ pub const INSTRUCTIONS: str = """
 /// The most notes of one call, as in Joplin.
 pub const MAX_NOTES: u64 = 20
 
-priv const ID: str = r#"{"type":"string","description":"The ID of the note, 32 hexadecimal digits"}"#
+priv const ID: str = r#"{"type":"string","pattern":"^[0-9a-f]{32}$","description":"The ID of the note, 32 hexadecimal digits"}"#
 
 pub fn rules() -> Vec<Rule> {
     [
@@ -62,7 +62,7 @@ pub fn rules() -> Vec<Rule> {
             target: .Many("ids")
             description: "Read several notes at once. All of them need the tag. Together they return at most 8000 characters of text; get the rest of a note which has has_more with read_note."
             arguments: [
-                ("ids", r#"{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":20,"description":"The IDs of the notes, each with 32 hexadecimal digits"}"#),
+                ("ids", r#"{"type":"array","items":{"type":"string","pattern":"^[0-9a-f]{32}$"},"minItems":1,"maxItems":20,"description":"The IDs of the notes, each with 32 hexadecimal digits"}"#),
             ]
         },
         Rule {
@@ -78,7 +78,7 @@ pub fn rules() -> Vec<Rule> {
                 ("prepend", r#"{"type":"string","description":"Text to add at the start of the body"}"#),
                 ("replace_text", r#"{"type":"object","description":"Replace a text which is in the body exactly once","properties":{"find":{"type":"string"},"replace":{"type":"string"}},"required":["find","replace"],"additionalProperties":false}"#),
                 ("section_edit", r#"{"type":"object","description":"Change one section. Not together with body, append, prepend or replace_text.","properties":{"section":{"type":"string","description":"A path from the outline such as 1.2, or the text of a heading. 0 is the text before the first heading."},"expected_heading":{"type":"string","description":"The section_heading which read_note returned for this path. Needed for every path except 0."},"mode":{"type":"string","enum":["append","replace"],"description":"append adds the text after the text of the section and before its subsections. replace replaces everything under the heading, subsections included, and keeps the heading."},"text":{"type":"string"}},"required":["section","mode","text"],"additionalProperties":false}"#),
-                ("notebook_id", r#"{"type":"string","description":"Move the note to the notebook with this ID"}"#),
+                ("notebook_id", r#"{"type":"string","pattern":"^[0-9a-f]{32}$","description":"Move the note to the notebook with this ID"}"#),
                 ("todo_completed", r#"{"type":"boolean","description":"Whether a to-do is done"}"#),
             ]
         },

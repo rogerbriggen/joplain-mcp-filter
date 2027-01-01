@@ -41,8 +41,8 @@ tag. Otherwise the client gets an error, and the MCP server of Joplin does not s
    message to Joplin itself and never passes on that of the client.
 6. **Tags for access belong to the user:** `manage_tags` can neither add nor remove `ai-read` and `ai-edit`.
 7. **Local:** the filter connects only to `127.0.0.1`, which is where Joplin listens. It does not follow redirects.
-8. **The token stays hidden:** the token of Joplin never appears in an answer, an error or a log. If it is in the text of a
-   note, the answer has `(hidden)` instead.
+8. **The token stays hidden:** the token of Joplin never appears in an error or a log. The filter takes it out of what
+   Joplin answers, too.
 9. **Transport:** MCP over stdin and stdout for the client. Logs and errors at the start go to stderr.
 10. **Version:** the filter has a version number. `--version` and `--help` print it on stdout. Without an option, when the filter
     serves a client, it is the first line on stderr.
@@ -77,6 +77,8 @@ So the assistant cannot look for notes. It needs the ID from you: in Joplin, *Co
 - The filter protects against a client which uses only the filter. A client which knows the token of Joplin, or can read the file with it, can ask Joplin
   directly.
 - Joplin has no way to check a tag and run a tool in one step. If a tag is taken away in the moment between both, the call still runs.
+- Do not write the token of Joplin into a note with one of the tags. The filter replaces it with `(hidden)`, but not if a client reads the note in pieces which
+  have only a part of it.
 - `read_note` also returns the name of the notebook and all tags of the note.
 
 ### Settings

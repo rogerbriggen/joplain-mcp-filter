@@ -24,19 +24,24 @@ priv fn read_arguments(rule: Rule, arguments: str) -> std.json.Value fails { Pro
     given
 }
 
-/// Checks the types, and that every name in an object is known and there only once, at every level. Limits of numbers and
+/// Checks the types and the IDs, and that every name in an object is known and there only once, at every level. Limits of numbers and
 /// the like are left to Joplin. A type which is not in this function is refused.
 priv fn check_value(name: str, value: std.json.Value, schema: std.json.Value) fails { Problem } {
     let kind = if schema.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
     let is_right = match kind {
         "string" => value.is_str(),
         "boolean" => value.is_bool(),
-        "integer" => value.is_number(),
+        // Not for 1.5 or 1.0.
+        "integer" => value.as_i64().is_some(),
         "array" => value.is_array(),
         "object" => value.is_object(),
         _ => false,
     }
     if !is_right { fail Problem { message: "$name has to be of the type $kind" } }
+    // There is only one pattern, that of an ID.
+    if schema.get_view("pattern").is_some() && !is_id(value.as_str() ?? "") {
+        fail Problem { message: "$name has to be an ID with 32 hexadecimal digits in lower case" }
+    }
     if value is .List { items } {
         let .Some(item_schema) = schema.get_view("items") else { fail Problem { message: "$name cannot be checked" } }
         for i in 0..items.len() { check_value("Every entry of $name", items[i], item_schema)? }
@@ -61,12 +66,12 @@ priv fn note_ids(rule: Rule, given: std.json.Value) -> Vec<str> fails { Problem 
     let .Some(value) = given.get_view(argument) else { fail Problem { message: "${rule.tool} needs the argument $argument" } }
     let ids: Vec<str> = []
     match rule.target {
-        .One(_) => ids.push(note_id(argument, value)?),
+        .One(_) => ids.push(checked_id(argument, value)?),
         .Many(_) => {
             let .List { items } = value else { fail Problem { message: "$argument has to be a list of IDs" } }
             if items.len() == 0 || items.len() > MAX_NOTES { fail Problem { message: "$argument needs 1 to $MAX_NOTES IDs" } }
             for i in 0..items.len() {
-                let id = note_id(argument, items[i])?
+                let id = checked_id(argument, items[i])?
                 if !ids.contains(id) { ids.push(id) }
             }
         }
@@ -74,15 +79,16 @@ priv fn note_ids(rule: Rule, given: std.json.Value) -> Vec<str> fails { Problem 
     ids
 }
 
-priv fn note_id(argument: str, value: std.json.Value) -> str fails { Problem } {
+/// The schema has checked it already, but without an ID there must be no call.
+priv fn checked_id(argument: str, value: std.json.Value) -> str fails { Problem } {
     if value.as_str() is .Some(text) {
-        if is_note_id(text) { return text }
+        if is_id(text) { return text }
     }
-    fail Problem { message: "$argument has to be the ID of a note, with 32 hexadecimal digits in lower case" }
+    fail Problem { message: "$argument has to be an ID with 32 hexadecimal digits in lower case" }
 }
 
 /// Only such an ID goes into the address of a request, so it cannot lead to another one.
-pub fn is_note_id(text: str) -> bool {
+pub fn is_id(text: str) -> bool {
     if text.len() != 32 { return false }
     for i in 0..text.len() {
         let c = text.byte(i)
