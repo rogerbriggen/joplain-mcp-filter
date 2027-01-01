@@ -1,2 +1,184 @@
 # joplain-mcp-filter
-Give access to notes with the Tag "ai-edit" or "ai-read"
+
+Gives AI assistants access only to those notes in [Joplin](https://joplinapp.org) which have the tag `ai-read` or `ai-edit`.
+
+Joplin has an MCP server built in, but that gives a client access to all notes. This filter sits in front of it: it checks the tags of a note before
+every call, and only passes the call on if the note has the right one. It is written in [Blood](https://github.com/anomalyco/blood).
+
+```
+AI assistant  ── stdin/stdout ──►  joplain-mcp-filter  ── HTTP on 127.0.0.1 ──►  Joplin
+                                   checks the tags                               /notes/<id>/tags, then /mcp
+```
+
+This project is not affiliated with Joplin.
+
+> Blood is an early pre-alpha, so expect rough edges. The filter is tested against a simulated Joplin.
+
+## Specification
+
+### Goal
+
+An MCP server which a client uses instead of the one of Joplin. A call reaches the MCP server of Joplin only if the note which it is about has the correct
+tag. Otherwise the client gets an error, and the MCP server of Joplin does not see the call.
+
+### Requirements
+
+1. **Language:** the filter is written in Blood.
+2. **Tags:** there are two, and the user sets them in Joplin.
+
+   | Tag | Allows |
+   | --- | --- |
+   | `ai-read` | Reading the note |
+   | `ai-edit` | Changing the note, and reading it |
+
+   As in Joplin, upper and lower case do not matter.
+3. **Check before every call:** the filter asks Joplin for the tags of the note right before it passes on a call, and keeps nothing. So a tag which the user
+   takes away counts from the next call on.
+4. **Refused calls are not sent:** without the tag, the client gets an error which says what is missing. If a call is about several notes, all of them need the
+   tag, or nothing is sent.
+5. **Closed by default:** only the tools in the table below exist. A call is also refused if the tags cannot be read, if the ID is not one of Joplin
+   (32 digits and lower case letters, hexadecimal), if an argument is unknown or if it is there twice. What the filter checked is what it sends: it writes the
+   message to Joplin itself and never passes on that of the client.
+6. **Tags for access belong to the user:** `manage_tags` can neither add nor remove `ai-read` and `ai-edit`.
+7. **Local:** the filter connects only to `127.0.0.1`, which is where Joplin listens. It does not follow redirects.
+8. **The token stays hidden:** the token of Joplin never appears in an answer, an error or a log.
+9. **Transport:** MCP over stdin and stdout for the client. Logs and errors at the start go to stderr.
+10. **Version:** the filter has a version number. `--version` prints it, and it is the first line on stderr at every start.
+11. **Settings:** they are environment variables or come from a file `.env`, on Windows and on Linux.
+12. **Builds:** GitHub builds and tests every pull request and `main` for Windows and Linux on x86-64, and offers both programs as artifacts.
+
+### Tools
+
+They have the names and arguments of those in Joplin.
+
+| Tool | Needs the tag | About |
+| --- | --- | --- |
+| `read_note` | `ai-read` or `ai-edit` | The note `id` |
+| `read_notes` | `ai-read` or `ai-edit` | Every note in `ids`, 20 at most |
+| `update_note` | `ai-edit` | The note `id` |
+| `delete_note` | `ai-edit` | The note `id`, which goes to the trash |
+| `manage_tags` | `ai-edit` | The note `note_id` |
+
+The other tools of Joplin are not about a note which could have a tag, so the filter does not offer them and refuses calls of them:
+
+| Tool | Reason |
+| --- | --- |
+| `search_notes`, `semantic_search_notes` | The results have text of all notes. |
+| `list_notebooks`, `list_tags` | They show the names of all notebooks and tags. |
+| `create_note`, `create_notebook` | What does not exist yet has no tag. |
+| `read_image` | An attachment has no tags. |
+
+So the assistant cannot look for notes. It needs the ID from you: in Joplin, *Copy external link* in the menu of a note gives a link with the ID at its end.
+
+### Limits
+
+- The filter protects against a client which uses only the filter. A client which knows the token of Joplin, or can read the file with it, can ask Joplin
+  directly.
+- Joplin has no way to check a tag and run a tool in one step. If a tag is taken away in the moment between both, the call still runs.
+- `read_note` also returns the name of the notebook and all tags of the note.
+
+### Settings
+
+They are environment variables, or lines such as `JOPLIN_PORT=41184` in a file `.env` in the folder of the program. An environment variable comes before
+the file, and an empty one counts as missing. The file is read at every start. A `.env` in the working directory is not read, because the client chooses
+that folder.
+
+| Variable | Meaning |
+| --- | --- |
+| `JOPLIN_TOKEN` | Required. The authorisation token of the Web Clipper service. |
+| `JOPLIN_PORT` | The port of the Web Clipper service, `41184` by default. |
+
+### Command line
+
+| Call | Effect |
+| --- | --- |
+| `joplain-mcp-filter` | Runs the filter until the client closes stdin |
+| `joplain-mcp-filter --version` | Prints the version, for example `joplain-mcp-filter 0.1.0` |
+| `joplain-mcp-filter --help` | Prints a short help |
+
+## Set up
+
+### 1. Joplin
+
+1. Under *Web Clipper* in the settings, start the service, and note the port and the authorisation token.
+2. Under *AI*, tick *Enable MCP server*.
+3. In its *Tools* section, allow the tools which you want to use. The filter cannot do more than what is allowed there. `read_notes` belongs to the setting of
+   `read_note`.
+4. Give the tag `ai-read` or `ai-edit` to the notes which the assistant may use.
+
+If the MCP server of Joplin is already in the configuration of your AI client, remove it there. Otherwise the client can go around the filter.
+
+### 2. Program
+
+Open the newest successful run in
+[this list](https://github.com/rogerbriggen/joplain-mcp-filter/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush) and download the program for Windows
+or Linux under *Artifacts*. That needs a GitHub account. Do not take the program of a pull request, because it can contain code which nobody has looked at yet,
+and it would get your token. Or [build it](#build) yourself.
+
+Both need a processor with AVX2. The one for Linux was built on Ubuntu 24.04. The one for Windows is not signed, so Windows can warn about it.
+
+### 3. Settings
+
+Copy `.env.example`, which is in the download, to `.env` in the folder of the program, and fill in the token. Whoever can read this file can read and change all
+your notes, so keep it in a folder which only you can read. Git ignores `.env` files.
+
+### 4. MCP client
+
+For a client which reads JSON:
+
+```json
+{
+  "mcpServers": {
+    "joplin": {
+      "command": "C:\\path\\to\\joplain-mcp-filter.exe"
+    }
+  }
+}
+```
+
+On Linux, the command is a path such as `/path/to/joplain-mcp-filter`. For Claude Code:
+
+```sh
+claude mcp add joplin -- /path/to/joplain-mcp-filter
+```
+
+## Build
+
+Needs Blood 0.0.30 and Clang 16 or later. On Windows, Clang needs the Visual Studio Build Tools with the C++ workload and the Windows SDK, and the program is
+`dist/joplain-mcp-filter.exe`.
+
+```sh
+blood check && blood lint && blood test
+blood build -o dist/joplain-mcp-filter
+```
+
+The tests need neither Joplin nor a network. The finished program can be tried against a simulated Joplin, with Node.js 22 or later:
+
+```sh
+node tools/smoke.mjs dist/joplain-mcp-filter
+```
+
+[.github/workflows/ci.yml](.github/workflows/ci.yml) does all of this on GitHub for Windows and Linux.
+
+A new version needs its number in `package.blood`, in `src/version.blood` and in the example under [Command line](#command-line). `tools/smoke.mjs` fails if the
+first two differ.
+
+## Structure
+
+| Path | Content |
+| --- | --- |
+| `src/main.blood` | The program, its command line and the MCP session |
+| `src/version.blood` | The version |
+| `src/config.blood` | The settings, from the environment and from `.env` |
+| `src/tools.blood` | The tools which exist, and the tag which each of them needs |
+| `src/filter.blood` | The decision whether a call is passed on |
+| `src/joplin.blood` | Requests to Joplin: the tags of a note, and the calls of its MCP server |
+| `src/filter_tests.blood` | The tests |
+| `tools/smoke.mjs` | Runs the finished program against a simulated Joplin |
+| `.github/workflows/ci.yml` | The builds on GitHub |
+
+[AGENTS.md](AGENTS.md) has the rules for AI agents which work on this project.
+
+## License
+
+[MIT](LICENSE)

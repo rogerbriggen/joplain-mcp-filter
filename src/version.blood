@@ -1,0 +1,10 @@
+/// The version, which is shown on the command line.
+namespace joplain_mcp_filter
+
+pub const NAME: str = "joplain-mcp-filter"
+
+/// It has to be that of package.blood, which tools/smoke.mjs checks.
+pub const VERSION: str = "0.1.0"
+
+/// What `--version` prints, and the first line on stderr when the filter starts.
+pub fn banner() -> str { "$NAME $VERSION" }

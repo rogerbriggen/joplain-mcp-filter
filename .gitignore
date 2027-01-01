@@ -1,0 +1,11 @@
+# Secrets, for example the token of Joplin. The example file has none and is committed.
+.env
+.env.*
+*.env
+!.env.example
+
+# Build output
+/dist/
+
+# Worktrees and local settings of Claude Code
+/.claude/
