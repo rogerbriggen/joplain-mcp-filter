@@ -40,7 +40,7 @@ priv fn outcome(tool: str, arguments: str) -> str needs { http.Client } {
     }
 }
 
-/// A valid call of every tool for one note.
+/// A valid call of every tool for one note, without the search.
 priv fn calls(id: str) -> Vec<(str, str)> {
     [
         ("read_note", "{\"id\":\"$id\"}"),
@@ -89,7 +89,7 @@ test "ai-edit allows everything" {
 }
 
 test "every tool has a call in these tests" {
-    assert rules().len() == calls(NOTE).len()
+    assert rules().len() == calls(NOTE).len() + 1
     let _ = catalog()?
 }
 
@@ -128,6 +128,96 @@ test "a tag can be on a later page" {
     }
 }
 
+/// The JSON of a result of Joplin.
+priv fn result_of(id: str, title: str) -> str {
+    "{\"id\":\"$id\",\"title\":\"$title\",\"notebook_id\":\"$OTHER\",\"updated_time\":1,\"snippet\":\"text of $title\",\"other\":\"unknown field\"}"
+}
+
+/// Lets every search find these results, whatever tag is in it, as Joplin does without its full-text search.
+priv fn answer_search(results: Vec<str>) needs { http.ClientStubCtrl } {
+    answer_calls("{\"results\":[${std.text.join(results, ",")}],\"total\":777}")
+}
+
+test "a search returns only notes with a tag" {
+    let third = "00000000000000000000000000000003"
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["ai-read"])
+        tag_note(OTHER, ["work"])
+        tag_note(third, ["AI-Edit"])
+        answer_search([result_of(OTHER, "private"), result_of(NOTE, "one"), result_of(third, "two")])
+        let text = outcome("search_notes", "{\"query\":\"text\"}")
+        let fields = "\"notebook_id\":\"$OTHER\",\"updated_time\":1,\"snippet\":\"text of "
+        assert text == "{\"results\":[{\"id\":\"$NOTE\",\"title\":\"one\",${fields}one\"},{\"id\":\"$third\",\"title\":\"two\",${fields}two\"}]}"
+        assert outcome("search_notes", "{\"query\":\"\",\"limit\":1}").contains("one")
+        assert !outcome("search_notes", "{\"query\":\"\",\"limit\":1}").contains("two")
+
+        // The token is found behind an escape sequence, too.
+        http.ClientStubCtrl.clear_routes()
+        tag_note(NOTE, ["ai-read"])
+        answer_search([result_of(NOTE, "\\u0074est-token")])
+        let hidden = outcome("search_notes", "{\"query\":\"a\"}")
+        assert hidden.contains("(hidden)") && !hidden.contains(TOKEN)
+
+        // Nothing tells that there was a match.
+        http.ClientStubCtrl.clear_routes()
+        tag_note(OTHER, [])
+        answer_search([result_of(OTHER, "private")])
+        assert outcome("search_notes", "{\"query\":\"private\"}") == "{\"results\":[]}"
+    }
+}
+
+test "every search has one of the tags before the query" {
+    provide { http.Client.Stub(.empty()) } {
+        answer_search([])
+        let _ = outcome("search_notes", "{\"query\":\"/a \\\"b\",\"limit\":50}")
+        let sent = sent_calls()
+        assert sent.len() == 2
+        assert sent[0].contains("{\"name\":\"search_notes\",\"arguments\":{\"query\":\"tag:ai-read /a \\\"b\",\"limit\":50}}")
+        assert sent[1].contains("{\"name\":\"search_notes\",\"arguments\":{\"query\":\"tag:ai-edit /a \\\"b\",\"limit\":50}}")
+    }
+}
+
+test "a search which is not limited to the tags is refused" {
+    for query in ["any:1 a", "a ANY:1", "-any:1", "\"a\"any:1", "a any:", " any:0", "notebook:\"a any: b\""] { assert has_any_filter(query) }
+    for query in ["", "any", "company:1", "any 1:2", "tag:many", "notebook:Work"] { assert !has_any_filter(query) }
+    provide { http.Client.Stub(.empty()) } {
+        answer_search([])
+        for arguments in [
+            "{\"query\":\"any:1 a\"}", "{}", "{\"query\":1}", "{\"query\":\"a\",\"limit\":0}", "{\"query\":\"a\",\"limit\":51}", "{\"query\":\"a\",\"limit\":-1}",
+            "{\"query\":\"a\",\"query\":\"b\"}", "{\"query\":\"a\",\"tag\":\"work\"}",
+        ] {
+            assert outcome("search_notes", arguments).starts_with("refused")
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "a search which fails tells nothing of Joplin" {
+    let answers: Vec<(u16, str)> = [
+        (500, "{\"error\":\"private\"}"), (200, "{\"id\":1,\"error\":{\"message\":\"private\"}}"),
+        (200, "{\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"private\"}],\"isError\":true}}"),
+        (200, "{\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"private\"}]}}"),
+        (200, "{\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"results\\\":[{\\\"title\\\":\\\"private\\\"}]}\"}]}}"),
+        (200, "{\"id\":1,\"result\":{\"content\":[]}}"),
+        (200, "{\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"results\\\":[{\\\"id\\\":\\\"$NOTE\\\",\\\"snippet\\\":[\\\"private\\\"]}]}\"}]}}"),
+    ]
+    for (status, body) in answers {
+        provide { http.Client.Stub(.empty()) } {
+            tag_note(NOTE, ["ai-read"])
+            http.ClientStubCtrl.on_post("/mcp", status, body)
+            let text = outcome("search_notes", "{\"query\":\"a\"}")
+            assert text.starts_with("refused") && !text.contains("private")
+        }
+    }
+    // The tags of a result cannot be read.
+    provide { http.Client.Stub(.empty()) } {
+        answer_search([result_of(NOTE, "private")])
+        http.ClientStubCtrl.on_get("/notes/$NOTE/tags", 500, "{\"error\":\"private\"}")
+        let text = outcome("search_notes", "{\"query\":\"a\"}")
+        assert text.contains("could not be checked") && !text.contains("private")
+    }
+}
+
 test "if the tags cannot be read, nothing is sent" {
     let answers: Vec<(u16, str)> = [(403, "{\"error\":\"Invalid $TOKEN\"}"), (500, "{\"error\":\"private title\"}"), (200, ""), (200, "{}"), (200, "[]"), (200, "{\"items\":[{\"title\":\"ai-edit\"}]}"), (200, "{\"items\":[],\"has_more\":true}")]
     for (status, body) in answers {
@@ -150,7 +240,7 @@ test "if the tags cannot be read, nothing is sent" {
 test "tools without a note do not get through" {
     provide { http.Client.Stub(.empty()) } {
         answer_calls("secret")
-        for tool in ["search_notes", "semantic_search_notes", "list_notebooks", "list_tags", "create_note", "create_notebook", "read_image", "Read_note", "read_note ", ""] {
+        for tool in ["semantic_search_notes", "list_notebooks", "list_tags", "create_note", "create_notebook", "read_image", "Read_note", "read_note ", ""] {
             assert outcome(tool, "{\"id\":\"$NOTE\"}").starts_with("refused")
         }
         assert http.ClientStubCtrl.request_count() == 0

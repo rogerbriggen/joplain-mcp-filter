@@ -36,6 +36,11 @@ const joplin = createServer((request, response) => {
         if (request.method !== 'POST' || url.pathname !== '/mcp') return answer(404, { error: 'Not Found' });
         const { id, method, params } = JSON.parse(body);
         calls.push([method, params.name, params.arguments]);
+        if (params.name === 'search_notes') {
+            // Joplin ignores the tag if its full-text search is switched off, so every note is found here.
+            const text = JSON.stringify({ results: Object.keys(TAGS).map(note => ({ id: note, title: `Title ${note}` })), total: 3 }, null, 2);
+            return answer(200, { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } });
+        }
         answer(200, { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'Grüezi\n"note"' }] } });
     });
 });
@@ -86,23 +91,29 @@ try {
         call(4, 'read_note', { id: NONE }),
         call(5, 'update_note', { id: READ, append: 'x' }),
         call(6, 'read_notes', { ids: [READ, NONE] }),
-        call(7, 'search_notes', { query: 'x' }),
+        call(7, 'semantic_search_notes', { query: 'x' }),
         call(8, 'manage_tags', { note_id: EDIT, add: ['ai-read'] }),
         { id: 9, method: 'resources/list' },
+        call(10, 'search_notes', { query: 'x' }),
+        call(11, 'search_notes', { query: 'x any:1' }),
     ]);
     assert.equal(good.code, 0, good.err);
     const answer = id => good.answers.find(a => a.id === id);
     assert.deepEqual(answer(0).result.serverInfo, { name: 'joplain-mcp-filter', version });
-    assert.deepEqual(answer(1).result.tools.map(tool => tool.name), ['read_note', 'read_notes', 'update_note', 'delete_note', 'manage_tags']);
+    assert.deepEqual(answer(1).result.tools.map(tool => tool.name), ['search_notes', 'read_note', 'read_notes', 'update_note', 'delete_note', 'manage_tags']);
     for (const id of [2, 3]) assert.deepEqual(answer(id).result.content, [{ type: 'text', text: 'Grüezi\n"note"' }]);
     for (const id of [4, 5, 6, 8]) assert.equal(answer(id).result.isError, true);
     assert.match(answer(4).result.content[0].text, /needs the tag ai-read or ai-edit/);
     assert.match(answer(5).result.content[0].text, /needs the tag ai-edit/);
     assert.ok(answer(7).error ?? answer(7).result.isError);
-    // Only the two calls with the right tag have reached the MCP server of Joplin.
+    assert.deepEqual(JSON.parse(answer(10).result.content[0].text), { results: [READ, EDIT].map(note => ({ id: note, title: `Title ${note}` })) });
+    assert.equal(answer(11).result.isError, true);
+    // Only the two calls with the right tag and the searches for the tags have reached the MCP server of Joplin.
     assert.deepEqual(calls, [
         ['tools/call', 'read_note', { id: READ, max_chars: 0 }],
         ['tools/call', 'update_note', { id: EDIT, append: 'ä\n"b"' }],
+        ['tools/call', 'search_notes', { query: 'tag:ai-read x', limit: 20 }],
+        ['tools/call', 'search_notes', { query: 'tag:ai-edit x', limit: 20 }],
     ]);
 
     // The same settings from a file next to the program, which is not the working directory. A variable comes before the file.

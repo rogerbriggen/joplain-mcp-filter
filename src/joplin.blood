@@ -38,27 +38,32 @@ pub fn note_tags(config: Config, id: str) -> Vec<str> needs { http.Client } fail
     fail Problem { message: "The note has too many tags, so the call was not sent to Joplin." }
 }
 
-/// Calls a tool of Joplin. Only `run_tool` may use this, after it has checked the tags.
-pub fn call_tool(config: Config, tool: str, arguments: std.json.Value) -> mcp.Tool.Result needs { http.Client } fails { Problem } {
+/// Whether the tags of the notes in a call were checked before it. Only then can an error have text of Joplin in it.
+@derive(Copy, Eq, Show)
+pub enum Call { Checked, Unchecked }
+
+/// Calls a tool of Joplin. Only `run_tool` may use this, after it has checked the tags, and `search`, which checks the results.
+pub fn call_tool(config: Config, tool: str, arguments: std.json.Value, kind: Call) -> mcp.Tool.Result needs { http.Client } fails { Problem } {
     let message = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":${std.json.encode(tool)},\"arguments\":${arguments.encode()}}}"
     let response = try { http.Client.post(address(config, "/mcp", ""), .Json { data: message }, options())? } catch {
         err => fail unreachable(config, err, "It is not known whether the call was carried out."),
     }
-    if !response.is_ok() { fail refused_by_joplin(config, response) }
+    if !response.is_ok() { fail refused_by_joplin(config, response, kind) }
     let .Ok(answer) = (try std.json.Value.parse_bytes(response.bytes())) else {
         fail Problem { message: "Joplin did not answer with JSON. Is JOPLIN_PORT the port of its Web Clipper service?" }
     }
-    read_result(config, answer)?
+    read_result(config, answer, kind)?
 }
 
 /// The texts of a result, without the token. The tools which are allowed return nothing else.
-priv fn read_result(config: Config, answer: std.json.Value) -> mcp.Tool.Result fails { Problem } {
+priv fn read_result(config: Config, answer: std.json.Value, kind: Call) -> mcp.Tool.Result fails { Problem } {
     let unknown = "Joplin answered in a way which the filter does not understand. The call may have been carried out."
     // The ID is that of the message in `call_tool`.
     let is_ours = if answer.get_view("id") is .Some(id) { id.as_u64() == .Some(1) } else { false }
     if !is_ours { fail Problem { message: unknown } }
     if answer.get_view("error") is .Some(error) {
         let reason = if error.get_view("message") is .Some(m) { m.as_str() ?? "" } else { "" }
+        if kind == .Unchecked { fail Problem { message: "Joplin could not run the call." } }
         fail Problem { message: "Joplin could not run the call: ${hide_token(reason, config)}" }
     }
     let .Some(result) = answer.get_view("result") else { fail Problem { message: unknown } }
@@ -93,9 +98,11 @@ priv fn unreachable(config: Config, err: http.ClientError, consequence: str) -> 
     Problem { message: "No answer from Joplin on port ${config.port}. Is it running, with the Web Clipper service started? $consequence (${hide_token(err.describe(), config)})" }
 }
 
-priv fn refused_by_joplin(config: Config, response: http.ClientResponse) -> Problem {
+priv fn refused_by_joplin(config: Config, response: http.ClientResponse, kind: Call) -> Problem {
     let message = "Joplin answered with HTTP ${response.status}"
-    if (try response.json<ApiError>()) is .Ok(body) {
+    if kind == .Unchecked {
+        // Nothing of Joplin's text.
+    } else if (try response.json<ApiError>()) is .Ok(body) {
         // Some errors have a stack trace after the first line.
         let line = body.error.split("\n")[0].trim()
         if !line.is_empty() { message.push(": ${hide_token(line, config)}") }

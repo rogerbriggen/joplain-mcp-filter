@@ -19,7 +19,8 @@ This project is not affiliated with Joplin.
 ### Goal
 
 An MCP server which a client uses instead of the one of Joplin. A call reaches the MCP server of Joplin only if the note which it is about has the correct
-tag. Otherwise the client gets an error, and the MCP server of Joplin does not see the call.
+tag. Otherwise the client gets an error, and the MCP server of Joplin does not see the call. A search is about no single note, so it is limited to the notes
+with a tag.
 
 ### Requirements
 
@@ -28,8 +29,8 @@ tag. Otherwise the client gets an error, and the MCP server of Joplin does not s
 
    | Tag | Allows |
    | --- | --- |
-   | `ai-read` | Reading the note |
-   | `ai-edit` | Changing the note, and reading it |
+   | `ai-read` | Finding and reading the note |
+   | `ai-edit` | Changing the note, and finding and reading it |
 
    As in Joplin, upper and lower case do not matter.
 3. **Check before every call:** the filter asks Joplin for the tags of the note right before it passes on a call, and keeps nothing. So a tag which the user
@@ -39,23 +40,29 @@ tag. Otherwise the client gets an error, and the MCP server of Joplin does not s
 5. **Closed by default:** only the tools in the table below exist. A call is also refused if the tags cannot be read, if an ID is not one of Joplin
    (32 hexadecimal digits in lower case), or if an argument is unknown, missing, there twice or of the wrong type, also inside of another argument. What the
    filter checked is what it sends: it writes the message to Joplin itself and never passes on that of the client.
-6. **Tags for access belong to the user:** `manage_tags` can neither add nor remove `ai-read` and `ai-edit`. That also holds for titles which only
+6. **Search finds only notes with a tag:** the filter puts the tag into every search which it sends, so there is one for `ai-read` and one for `ai-edit`. It then
+   asks for the tags of every result before it returns it and drops those without one, because Joplin does not always heed a tag in a search. The client gets only known fields
+   of the results, and neither the number of matches nor an error text of Joplin, which could tell something about other notes. `any:`, which would
+   make the tag optional, is refused everywhere in a query, also in quotation marks.
+7. **Tags for access belong to the user:** `manage_tags` can neither add nor remove `ai-read` and `ai-edit`. That also holds for titles which only
    look like them, because of spaces or characters which are not ASCII.
-7. **Local:** the filter connects only to `127.0.0.1`, which is where Joplin listens. It does not follow redirects.
-8. **The token stays hidden:** the token of Joplin never appears in an error or a log. The filter takes it out of what
+8. **Local:** the filter connects only to `127.0.0.1`, which is where Joplin listens. It does not follow redirects.
+9. **The token stays hidden:** the token of Joplin never appears in an error or a log. The filter takes it out of what
    Joplin answers, too.
-9. **Transport:** MCP over stdin and stdout for the client. Logs and errors at the start go to stderr.
-10. **Version:** the filter has a version number. `--version` and `--help` print it on stdout. Without an option, when the filter
+10. **Transport:** MCP over stdin and stdout for the client. Logs and errors at the start go to stderr.
+11. **Version:** the filter has a version number. `--version` and `--help` print it on stdout. Without an option, when the filter
     serves a client, it is the first line on stderr.
-11. **Settings:** they are environment variables or come from a file `.env`, on Windows and on Linux.
-12. **Builds:** GitHub builds and tests every pull request and `main` for Windows and Linux on x86-64, and offers both programs as artifacts.
+12. **Settings:** they are environment variables or come from a file `.env`, on Windows and on Linux.
+13. **Builds:** GitHub builds and tests every pull request and `main` for Windows and Linux on x86-64, and offers both programs as artifacts.
 
 ### Tools
 
-They have the names and arguments of those in Joplin.
+They have the names and arguments of those in Joplin. `search_notes` takes the filters of Joplin such as `notebook:"Work"` or `updated:day-7`, except `any:`.
+An empty `query` finds all notes with a tag.
 
 | Tool | Needs the tag | About |
 | --- | --- | --- |
+| `search_notes` | `ai-read` or `ai-edit` | Only notes with the tag are found, 20 by default and 50 at most |
 | `read_note` | `ai-read` or `ai-edit` | The note `id` |
 | `read_notes` | `ai-read` or `ai-edit` | Every note in `ids`, 20 at most |
 | `update_note` | `ai-edit` | The note `id` |
@@ -66,12 +73,13 @@ The other tools of Joplin are not about a note which could have a tag, so the fi
 
 | Tool | Reason |
 | --- | --- |
-| `search_notes`, `semantic_search_notes` | The results have text of all notes. |
+| `semantic_search_notes` | The results have text of all notes. Use `search_notes`. |
 | `list_notebooks`, `list_tags` | They show the names of all notebooks and tags. |
 | `create_note`, `create_notebook` | What does not exist yet has no tag. |
 | `read_image` | An attachment has no tags. |
 
-So the assistant cannot look for notes. It needs the ID from you: in Joplin, *Copy external link* in the menu of a note gives a link with the ID at its end.
+The assistant finds the ID of a note with `search_notes`. You can also give it one: in Joplin, *Copy external link* in the menu of a note gives a link with the ID
+at its end.
 
 ### Limits
 
@@ -80,6 +88,8 @@ So the assistant cannot look for notes. It needs the ID from you: in Joplin, *Co
 - Joplin has no way to check a tag and run a tool in one step. If a tag is taken away in the moment between both, the call still runs.
 - Do not write the token of Joplin into a note with one of the tags. The filter replaces it with `(hidden)`, but not if a client reads the note in pieces which
   have only a part of it.
+- If the full-text search of Joplin is switched off, it ignores the tag in a search. Then notes without a tag take up places among the results before the filter
+  drops them, and the client can get fewer results than there are.
 - `read_note` also returns the name of the notebook and all tags of the note.
 
 ### Settings
@@ -177,6 +187,7 @@ first two differ.
 | `src/config.blood` | The settings, from the environment and from `.env` |
 | `src/tools.blood` | The tools which exist, and the tag which each of them needs |
 | `src/filter.blood` | The decision whether a call is passed on |
+| `src/search.blood` | The search for notes with a tag |
 | `src/joplin.blood` | Requests to Joplin: the tags of a note, and the calls of its MCP server |
 | `src/filter_tests.blood` | The tests |
 | `tools/smoke.mjs` | Runs the finished program against a simulated Joplin |

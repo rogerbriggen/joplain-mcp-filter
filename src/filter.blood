@@ -1,16 +1,17 @@
 /// Decides whether a call is passed on. When in doubt, it is not.
 namespace joplain_mcp_filter
 
-/// Runs a tool, if every note which it is about has the right tag. This is the only way to the MCP server of Joplin.
+/// Runs a tool, if every note which it is about has the right tag. This and `search` are the only ways to the MCP server of Joplin.
 pub fn run_tool(config: Config, tool: str, arguments: str) -> mcp.Tool.Result needs { http.Client } fails { Problem } {
     for rule in rules() {
         if rule.tool == tool {
             let given = read_arguments(rule, arguments)?
+            if rule.target is .Query(_) { return search(config, given)? }
             let notes = note_ids(rule, given)?
             if tool == "manage_tags" { check_managed_tags(given)? }
             check_tags(config, rule, notes)?
             // What was checked is sent, and not the text of the client, which another parser could understand in another way.
-            return call_tool(config, rule.tool, given)?
+            return call_tool(config, rule.tool, given, .Checked)?
         }
     }
     fail Problem { message: "The filter does not allow the tool $tool, because it is not about a note which could have the tag $READ_TAG or $EDIT_TAG." }
@@ -73,6 +74,7 @@ priv fn note_ids(rule: Rule, given: std.json.Value) -> Vec<str> fails { Problem 
     let .Some(value) = given.get_view(argument) else { fail Problem { message: "${rule.tool} needs the argument $argument" } }
     let ids: Vec<str> = []
     match rule.target {
+        .Query(_) => fail Problem { message: "A search is about no single note" },
         .One(_) => ids.push(checked_id(argument, value)?),
         .Many(_) => {
             let .List { items } = value else { fail Problem { message: "$argument has to be a list of IDs" } }
