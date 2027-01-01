@@ -24,7 +24,11 @@ pub fn note_tags(config: Config, id: str) -> Vec<str> needs { http.Client } fail
     for page in 1..MAX_TAG_PAGES + 1 {
         let url = address(config, "/notes/$id/tags", "fields=id,title&limit=$TAGS_PER_PAGE&page=$page")
         let response = try { http.Client.get(url, options())? } catch { err => fail unreachable(config, err, "The tags could not be checked, so nothing was sent.") }
-        if !response.is_ok() { fail refused_by_joplin(config, response) }
+        if !response.is_ok() {
+            // Without the text of Joplin, because it is not known yet whether the client may use this note.
+            let hint = if response.status == 403 { " Check JOPLIN_TOKEN." } else { "" }
+            fail Problem { message: "Joplin answered with HTTP ${response.status} when it was asked for the tags, so the call was not sent.$hint" }
+        }
         let .Ok(tags) = (try response.json<TagPage>()) else {
             fail Problem { message: "The tags of the note could not be read, so the call was not sent to Joplin." }
         }

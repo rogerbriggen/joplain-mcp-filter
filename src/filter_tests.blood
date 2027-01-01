@@ -129,7 +129,7 @@ test "a tag can be on a later page" {
 }
 
 test "if the tags cannot be read, nothing is sent" {
-    let answers: Vec<(u16, str)> = [(403, "{\"error\":\"Invalid $TOKEN\"}"), (500, ""), (200, ""), (200, "{}"), (200, "[]"), (200, "{\"items\":[{\"title\":\"ai-edit\"}]}"), (200, "{\"items\":[],\"has_more\":true}")]
+    let answers: Vec<(u16, str)> = [(403, "{\"error\":\"Invalid $TOKEN\"}"), (500, "{\"error\":\"$TOKEN\"}"), (200, ""), (200, "{}"), (200, "[]"), (200, "{\"items\":[{\"title\":\"ai-edit\"}]}"), (200, "{\"items\":[],\"has_more\":true}")]
     for (status, body) in answers {
         provide { http.Client.Stub(.empty()) } {
             http.ClientStubCtrl.on_get("/notes/$NOTE/tags", status, body)
