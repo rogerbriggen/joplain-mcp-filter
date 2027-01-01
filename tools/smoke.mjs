@@ -1,4 +1,4 @@
-// Runs the built program against a simulated Joplin.
+// Runs the built program against a simulated Joplin, over stdin and over TCP.
 //
 //   node tools/smoke.mjs dist/joplain-mcp-filter
 
@@ -11,8 +11,11 @@ import { basename, join } from 'node:path';
 
 const version = readFileSync(join(import.meta.dirname, '..', 'package.blood'), 'utf8').match(/^ {4}version: "(.+)"$/m)[1];
 const banner = `joplain-mcp-filter ${version}`;
+// MAX_JOPLIN_CALLS of src/tcp.blood.
+const JOPLIN_CALLS = Number(readFileSync(join(import.meta.dirname, '..', 'src', 'tcp.blood'), 'utf8').match(/^pub const MAX_JOPLIN_CALLS: u64 = (\d+)$/m)[1]);
 const TOKEN = 'smoke-test-token';
-const [READ, EDIT, NONE, UPDATE] = ['1', '2', '3', '4'].map(digit => digit.repeat(32));
+const CLIENT_TOKEN = '0123456789abcdef0123456789abcdef';
+const [READ, EDIT, NONE, UPDATE, SLOW] = ['1', '2', '3', '4', '5'].map(digit => digit.repeat(32));
 const TAGS = { [READ]: ['work', 'ai-read'], [EDIT]: ['ai-edit'], [NONE]: ['work'], [UPDATE]: ['ai-update-only'] };
 
 const folder = mkdtempSync(join(tmpdir(), 'joplain-mcp-filter-'));
@@ -20,6 +23,8 @@ const folder = mkdtempSync(join(tmpdir(), 'joplain-mcp-filter-'));
 const program = join(folder, basename(process.argv[2]));
 // What the MCP server of the simulated Joplin was asked to do.
 const calls = [];
+// Requests for the tags of the note SLOW, which are not answered yet.
+const slow = [];
 
 const joplin = createServer((request, response) => {
     let body = '';
@@ -32,6 +37,7 @@ const joplin = createServer((request, response) => {
         };
         if (url.searchParams.get('token') !== TOKEN) return answer(403, { error: 'Forbidden: Invalid "token" parameter' });
         const note = url.pathname.match(/^\/notes\/(\w+)\/tags$/)?.[1];
+        if (note === SLOW) return void slow.push(() => answer(200, { items: [], has_more: false }));
         if (request.method === 'GET' && note) return answer(200, { items: (TAGS[note] ?? []).map(title => ({ id: NONE, title })), has_more: false });
         if (request.method !== 'POST' || url.pathname !== '/mcp') return answer(404, { error: 'Not Found' });
         const { id, method, params } = JSON.parse(body);
@@ -45,11 +51,74 @@ const joplin = createServer((request, response) => {
     });
 });
 
-/// Starts the program with these settings only, sends the messages and waits until it ends.
-function run(settings, messages) {
+/// Starts the program with these settings only.
+function launch(settings) {
     // Windows does not care about the case of a name.
-    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^JOPLIN_/i.test(name)));
-    const child = spawn(program, { env: { ...env, ...settings }, timeout: 60_000 });
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(JOPLIN|MCP)_/i.test(name)));
+    return spawn(program, { env: { ...env, ...settings }, timeout: 60_000 });
+}
+
+/// Runs the TCP endpoint and checks what clients get there.
+async function checkTcp(settings) {
+    const child = launch({ ...settings, MCP_LISTEN: '127.0.0.1:0', MCP_TOKEN: CLIENT_TOKEN });
+    try {
+        let err = '';
+        const url = await new Promise((done, failed) => {
+            child.on('error', failed);
+            child.on('close', code => failed(new Error(`the TCP endpoint stopped with ${code}: ${err}`)));
+            child.stderr.setEncoding('utf8').on('data', text => {
+                err += text;
+                const found = err.match(/listening on (http:\S+)\s/);
+                if (found) done(found[1]);
+            });
+        });
+        assert.ok(err.startsWith(banner));
+
+        const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
+        const send = (message, more) => fetch(url, {
+            method: 'POST', headers: { ...headers, ...more }, body: JSON.stringify({ jsonrpc: '2.0', ...message }), signal: AbortSignal.timeout(20_000),
+        });
+        for (const wrong of [{}, { Authorization: 'Bearer wrong' }, { Authorization: `Bearer ${TOKEN}` }]) assert.equal((await send(start[0], wrong)).status, 401);
+
+        const connect = async () => {
+            const first = await send(start[0], { Authorization: `Bearer ${CLIENT_TOKEN}` });
+            assert.equal(first.status, 200);
+            assert.deepEqual((await first.json()).result.serverInfo, { name: 'joplain-mcp-filter', version });
+            const session = { Authorization: `Bearer ${CLIENT_TOKEN}`, 'Mcp-Session-Id': first.headers.get('mcp-session-id'), 'MCP-Protocol-Version': '2025-06-18' };
+            assert.equal((await send(start[1], session)).status, 202);
+            return async message => (await (await send(message, session)).json()).result;
+        };
+        const [one, two] = [await connect(), await connect()];
+        calls.length = 0;
+        assert.equal((await one({ id: 1, method: 'tools/list' })).tools.length, 6);
+        assert.equal((await one(call(2, 'read_note', { id: READ }))).content[0].text, 'Grüezi\n"note"');
+        assert.match((await two(call(2, 'read_note', { id: NONE }))).content[0].text, /was not sent to Joplin/);
+        assert.match((await two(call(3, 'delete_note', { id: READ }))).content[0].text, /was not sent to Joplin/);
+        assert.deepEqual(calls, [['tools/call', 'read_note', { id: READ }]]);
+
+        // While Joplin leaves as many calls waiting as are possible, another client still gets its answers.
+        const waiting = Array.from({ length: JOPLIN_CALLS }, (_, i) => one(call(10 + i, 'read_note', { id: SLOW })));
+        const end = Date.now() + 10_000;
+        while (slow.length < JOPLIN_CALLS) {
+            assert.ok(Date.now() < end, `only ${slow.length} calls reached Joplin`);
+            await new Promise(done => setTimeout(done, 20));
+        }
+        assert.equal((await two({ id: 4, method: 'tools/list' })).tools.length, 6);
+        assert.match((await two(call(5, 'read_note', { id: READ }))).content[0].text, /are waiting for Joplin already/);
+        for (const reply of slow) reply();
+        for (const result of await Promise.all(waiting)) assert.equal(result.isError, true);
+        assert.equal((await two(call(6, 'read_note', { id: READ }))).content[0].text, 'Grüezi\n"note"');
+        assert.ok(!err.includes(TOKEN) && !err.includes(CLIENT_TOKEN));
+    } finally {
+        // Windows does not delete the files of a program which still runs.
+        const closed = new Promise(done => child.on('close', done));
+        if (child.exitCode === null && child.kill()) await closed;
+    }
+}
+
+/// Starts the program, sends the messages over stdin and waits until it ends.
+function run(settings, messages) {
+    const child = launch(settings);
     let out = '';
     let err = '';
     child.stdout.setEncoding('utf8').on('data', text => { out += text; });
@@ -138,6 +207,11 @@ try {
     assert.match(broken.err, /\.env:1/);
     assert.ok(!broken.err.includes(TOKEN));
     rmSync(file);
+
+    const open = await run({ ...settings, MCP_LISTEN: '127.0.0.1:0' }, []);
+    assert.equal(open.code, 1);
+    assert.match(open.err, /MCP_TOKEN is missing/);
+    await checkTcp(settings);
 
     await new Promise(done => joplin.close(done));
     const stopped = (await run(settings, [...start, call(1, 'read_note', { id: READ })])).answers.find(a => a.id === 1).result;

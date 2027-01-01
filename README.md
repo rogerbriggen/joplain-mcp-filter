@@ -1,12 +1,16 @@
 # joplain-mcp-filter
 
+[![Three questions to an assistant: the filter finds a note with a tag, refuses one without, and lets another only be changed](docs/video/joplain-mcp-filter-demo.gif)](docs/video/joplain-mcp-filter-demo.mp4)
+
+*An illustration with example data. [The video in full quality and with sound](docs/video/joplain-mcp-filter-demo.mp4), 34 seconds.*
+
 Gives AI assistants access only to those notes in [Joplin](https://joplinapp.org) which have the tag `ai-read`, `ai-edit` or `ai-update-only`.
 
 Joplin has an MCP server built in, but that gives a client access to all notes. This filter sits in front of it: it checks the tags of a note before
 every call, and only passes the call on if the note has the right one. It is written in [Blood](https://github.com/anomalyco/blood).
 
 ```
-AI assistant  ── stdin/stdout ──►  joplain-mcp-filter  ── HTTP on 127.0.0.1 ──►  Joplin
+AI assistant  ── stdin or TCP ──►  joplain-mcp-filter  ── HTTP on 127.0.0.1 ──►  Joplin
                                    checks the tags                               /notes/<id>/tags, then /mcp
 ```
 
@@ -50,14 +54,18 @@ with a tag.
    look like them, because of spaces or characters which are not ASCII.
 8. **Updating shows nothing:** if a note can be updated but not read, the client only gets to know whether it was changed. Texts of Joplin stay out of the answer,
    because its errors can have headings of the note in them.
-9. **Local:** the filter connects only to `127.0.0.1`, which is where Joplin listens. It does not follow redirects.
+9. **Local:** to reach Joplin, the filter connects only to `127.0.0.1`, which is where Joplin listens. It does not follow redirects.
 10. **The token stays hidden:** the token of Joplin never appears in an error or a log. The filter takes it out of what
    Joplin answers, too.
-11. **Transport:** MCP over stdin and stdout for the client. Logs and errors at the start go to stderr.
-12. **Version:** the filter has a version number. `--version` and `--help` print it on stdout. Without an option, when the filter
+11. **Transport:** MCP over stdin and stdout for the client, or over TCP if `MCP_LISTEN` is set, but not both at once. Over TCP it is *Streamable HTTP*, the
+    transport of the MCP specification for this, at the path `/mcp`. Logs and errors at the start go to stderr.
+12. **TCP is protected:** the same checks of the tags hold for every call. In addition, every request needs the token of `MCP_TOKEN`, also on the same computer.
+    It cannot be the one of Joplin. It never appears in an error or a log, and the filter takes it out of what Joplin answers, too. Requests of web pages are refused. Several clients can use the filter at once, and all
+    have the same rights. At most 12 calls wait for Joplin at the same time, and further ones are refused, so that a slow Joplin does not stop everything else.
+13. **Version:** the filter has a version number. `--version` and `--help` print it on stdout. Without an option, when the filter
     serves a client, it is the first line on stderr.
-13. **Settings:** they are environment variables or come from a file `.env`, on Windows and on Linux.
-14. **Builds:** GitHub builds and tests every pull request and `main` for Windows and Linux on x86-64, and offers both programs as artifacts.
+14. **Settings:** they are environment variables or come from a file `.env`, on Windows and on Linux.
+15. **Builds:** GitHub builds and tests every pull request and `main` for Windows and Linux on x86-64, and offers both programs as artifacts.
 
 ### Tools
 
@@ -89,6 +97,7 @@ at its end.
 
 - The filter protects against a client which uses only the filter. A client which knows the token of Joplin, or can read the file with it, can ask Joplin
   directly.
+- Over TCP, whoever has the token of `MCP_TOKEN` gets what the tags allow. The connection is not encrypted.
 - Joplin has no way to check a tag and run a tool in one step. If a tag is taken away in the moment between both, the call still runs.
 - Do not write the token of Joplin into a note with one of the tags. The filter replaces it with `(hidden)`, but not if a client reads the note in pieces which
   have only a part of it.
@@ -108,13 +117,15 @@ that folder.
 | --- | --- |
 | `JOPLIN_TOKEN` | Required. The authorisation token of the Web Clipper service. |
 | `JOPLIN_PORT` | The port of the Web Clipper service, `41184` by default. |
+| `MCP_LISTEN` | An IPv4 address and a port such as `127.0.0.1:8766`, to serve clients over TCP instead of stdin and stdout. Port 0 takes a free one. |
+| `MCP_TOKEN` | Required with `MCP_LISTEN`. What the clients have to send, at least 32 letters, digits, `-` and `_`. |
 
 ### Command line
 
 | Call | Effect |
 | --- | --- |
-| `joplain-mcp-filter` | Runs the filter until the client closes stdin |
-| `joplain-mcp-filter --version` | Prints the version, for example `joplain-mcp-filter 0.2.0` |
+| `joplain-mcp-filter` | Runs the filter until the client closes stdin, or over TCP until it is stopped |
+| `joplain-mcp-filter --version` | Prints the version, for example `joplain-mcp-filter 0.3.0` |
 | `joplain-mcp-filter --help` | Prints a short help |
 
 ## Set up
@@ -163,6 +174,31 @@ On Linux, the command is a path such as `/path/to/joplain-mcp-filter`. For Claud
 claude mcp add joplin -- /path/to/joplain-mcp-filter
 ```
 
+### 5. Or over TCP
+
+The filter can also run on its own and serve several clients. It has to run on the computer with Joplin. Make a token, and set it together with the address in
+`.env`, in addition to the settings above:
+
+```sh
+openssl rand -hex 32
+```
+
+```sh
+MCP_LISTEN=127.0.0.1:8766
+MCP_TOKEN=…
+```
+
+It then shows `joplain-mcp-filter: listening on http://127.0.0.1:8766/mcp` and runs until it is stopped. A client needs this URL and the header
+`Authorization: Bearer <token>`. For Claude Code:
+
+```sh
+claude mcp add --transport http joplin http://127.0.0.1:8766/mcp --header "Authorization: Bearer <token>"
+```
+
+`127.0.0.1` can be reached from the same computer only. For other computers, use the address of this one in your network, or `0.0.0.0` for all of its
+addresses. **The connection is then not encrypted:** whoever can listen in your network sees the token and your notes. Do this only in a network which you
+trust, or leave it at `127.0.0.1` and put a reverse proxy with HTTPS or an SSH tunnel in front of it. Never make the port reachable from the internet.
+
 ## Build
 
 Needs Blood 0.0.30 and Clang 16 or later. On Windows, Clang needs the Visual Studio Build Tools with the C++ workload and the Windows SDK, and the program is
@@ -184,11 +220,26 @@ node tools/smoke.mjs dist/joplain-mcp-filter
 A new version needs its number in `package.blood`, in `src/version.blood` and in the example under [Command line](#command-line). `tools/smoke.mjs` fails if the
 first two differ.
 
+## Video
+
+The video at the top is a program, too: [docs/video/joplain_mcp_filter_demo.blood](docs/video/joplain_mcp_filter_demo.blood), a film for
+[Bloodshot](https://github.com/anomalyco/bloodshot). It shows names of tools, tags and messages, so it has to change with them. To render it again, set up a
+checkout of Bloodshot (made with commit `a4ad832`), copy the film to its folder `src/examples/flagship` and run there:
+
+```sh
+./scripts/bloodshot verify joplain_mcp_filter_demo
+./target/joplain_mcp_filter_demo --render target/joplain-mcp-filter-demo.mp4
+ffmpeg -i target/joplain-mcp-filter-demo.mp4 -vf "fps=20,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=160:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" target/joplain-mcp-filter-demo.gif
+```
+
+Then copy both files to `docs/video`. GitHub does not play an MP4 in a README, which is why there is a GIF. Only the MP4 has sound, which the film makes itself.
+
 ## Structure
 
 | Path | Content |
 | --- | --- |
-| `src/main.blood` | The program, its command line and the MCP session |
+| `src/main.blood` | The program, its command line and the MCP session over stdin and stdout |
+| `src/tcp.blood` | MCP over TCP |
 | `src/version.blood` | The version |
 | `src/config.blood` | The settings, from the environment and from `.env` |
 | `src/tools.blood` | The tools which exist, and the tag which each of them needs |
@@ -196,6 +247,7 @@ first two differ.
 | `src/search.blood` | The search for notes which can be read |
 | `src/joplin.blood` | Requests to Joplin: the tags of a note, and the calls of its MCP server |
 | `src/filter_tests.blood` | The tests |
+| `docs/video` | The video of this README and its source |
 | `tools/smoke.mjs` | Runs the finished program against a simulated Joplin |
 | `.github/workflows/ci.yml` | The builds on GitHub |
 
