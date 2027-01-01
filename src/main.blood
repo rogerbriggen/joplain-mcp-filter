@@ -2,7 +2,7 @@
 namespace joplain_mcp_filter
 
 priv const HELP: str = """
-    Lets an MCP client use only those notes in Joplin which have the tag ai-read or ai-edit.
+    Lets an MCP client use only those notes in Joplin which have the tag ai-read, ai-edit or ai-update-only.
 
     Usage: joplain-mcp-filter [--version | --help]
 

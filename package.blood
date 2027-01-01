@@ -1,7 +1,7 @@
 /// A filter in front of the MCP server of Joplin. It only passes on calls for notes which have the right tag.
 Package {
     name: "joplain_mcp_filter"
-    version: "0.1.0"
+    version: "0.2.0"
     src: "src"
     entry: "joplain_mcp_filter.main"
     toolchain: "0.0.30"
