@@ -1,0 +1,151 @@
+/// Decides whether a call is passed on. When in doubt, it is not.
+namespace joplain_mcp_filter
+
+/// Runs a tool, if every note which it is about has the right tag. This and `search` are the only ways to the MCP server of Joplin.
+pub fn run_tool(config: Config, tool: str, arguments: str) -> mcp.Tool.Result needs { http.Client } fails { Problem } {
+    for rule in rules() {
+        if rule.tool == tool {
+            let given = read_arguments(rule, arguments)?
+            if rule.target is .Query(_) { return search(config, given)? }
+            let notes = note_ids(rule, given)?
+            if tool == "manage_tags" { check_managed_tags(given)? }
+            check_tags(config, rule, notes)?
+            // What was checked is sent, and not the text of the client, which another parser could understand in another way.
+            return call_tool(config, rule.tool, given, .Checked)?
+        }
+    }
+    fail Problem { message: "The filter does not allow the tool $tool, because it is not about a note which could have the tag $READ_TAG or $EDIT_TAG." }
+}
+
+/// The arguments, if they are what the schema of the tool says.
+priv fn read_arguments(rule: Rule, arguments: str) -> std.json.Value fails { Problem } {
+    let .Ok(given) = (try std.json.Value.parse(arguments)) else { fail Problem { message: "The arguments are not valid JSON" } }
+    let .Ok(schema) = (try std.json.Value.parse(rule.schema())) else { fail Problem { message: "${rule.tool} has a schema which is not valid" } }
+    check_value("The value of arguments", given, schema)?
+    given
+}
+
+/// Checks the types and the IDs, and that every name in an object is known and there only once, at every level. Limits of numbers and
+/// the like are left to Joplin. A type which is not in this function is refused.
+priv fn check_value(name: str, value: std.json.Value, schema: std.json.Value) fails { Problem } {
+    let kind = if schema.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+    let is_right = match kind {
+        "string" => value.is_str(),
+        "boolean" => value.is_bool(),
+        // Not for 1.5 or 1.0.
+        "integer" => value.as_i64().is_some(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        _ => false,
+    }
+    if !is_right { fail Problem { message: "$name has to be of the type $kind" } }
+    // There is only one pattern, that of an ID.
+    if schema.get_view("pattern").is_some() && !is_id(value.as_str() ?? "") {
+        fail Problem { message: "$name has to be an ID with 32 hexadecimal digits in lower case" }
+    }
+    if value is .List { items } {
+        let .Some(item_schema) = schema.get_view("items") else { fail Problem { message: "$name cannot be checked" } }
+        for i in 0..items.len() { check_value("Every entry of $name", items[i], item_schema)? }
+    }
+    if value is .Object { keys, values } {
+        let .Some(known) = schema.get_view("properties") else { fail Problem { message: "$name cannot be checked" } }
+        for i in 0..keys.len() {
+            for k in 0..i {
+                if keys[k] == keys[i] { fail Problem { message: "The argument ${keys[i]} is there twice" } }
+            }
+            let .Some(property) = known.get_view(keys[i]) else {
+                fail Problem { message: "There is no argument ${keys[i]}, or the filter does not know it" }
+            }
+            check_value(keys[i], values[i], property)?
+        }
+        // Without replace, for example, Joplin would delete the text which replace_text finds.
+        if schema.get_view("required") is .Some(required) {
+            for i in 0..required.len() {
+                let needed = if required.at_view(i) is .Some(n) { n.as_str() ?? "" } else { "" }
+                if value.get_view(needed).is_none() { fail Problem { message: "The argument $needed is missing" } }
+            }
+        }
+    }
+}
+
+/// The notes which the call is about, at least one.
+priv fn note_ids(rule: Rule, given: std.json.Value) -> Vec<str> fails { Problem } {
+    let argument = rule.target.argument()
+    let .Some(value) = given.get_view(argument) else { fail Problem { message: "${rule.tool} needs the argument $argument" } }
+    let ids: Vec<str> = []
+    match rule.target {
+        .Query(_) => fail Problem { message: "A search is about no single note" },
+        .One(_) => ids.push(checked_id(argument, value)?),
+        .Many(_) => {
+            let .List { items } = value else { fail Problem { message: "$argument has to be a list of IDs" } }
+            if items.len() == 0 || items.len() > MAX_NOTES { fail Problem { message: "$argument needs 1 to $MAX_NOTES IDs" } }
+            for i in 0..items.len() {
+                let id = checked_id(argument, items[i])?
+                if !ids.contains(id) { ids.push(id) }
+            }
+        }
+    }
+    ids
+}
+
+/// The schema has checked it already, but without an ID there must be no call.
+priv fn checked_id(argument: str, value: std.json.Value) -> str fails { Problem } {
+    if value.as_str() is .Some(text) {
+        if is_id(text) { return text }
+    }
+    fail Problem { message: "$argument has to be an ID with 32 hexadecimal digits in lower case" }
+}
+
+/// Only such an ID goes into the address of a request, so it cannot lead to another one.
+pub fn is_id(text: str) -> bool {
+    if text.len() != 32 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+priv fn check_tags(config: Config, rule: Rule, notes: Vec<str>) needs { http.Client } fails { Problem } {
+    let refused: Vec<str> = []
+    for id in notes {
+        if !allows(rule.access, note_tags(config, id)?) { refused.push(id.clone()) }
+    }
+    if refused.is_empty() { return }
+    let tag = if rule.access == .Read { "$READ_TAG or $EDIT_TAG" } else { EDIT_TAG.clone() }
+    // The same for a note which does not exist, so that nobody can find out which ones do.
+    fail Problem { message: "${rule.tool} was not sent to Joplin. It needs the tag $tag, which is missing on: ${std.text.join(refused, ", ")}. Only the user can add it, in Joplin." }
+}
+
+/// Whether a note with these tags can be used in this way.
+pub fn allows(access: Access, tags: Vec<str>) -> bool {
+    for tag in tags {
+        if std.text.eq_ignore_ascii_case(tag, EDIT_TAG) { return true }
+        if access == .Read && std.text.eq_ignore_ascii_case(tag, READ_TAG) { return true }
+    }
+    false
+}
+
+/// The tags which give access are up to the user.
+priv fn check_managed_tags(given: std.json.Value) fails { Problem } {
+    for argument in ["add", "remove"] {
+        let .Some(value) = given.get_view(argument) else { continue }
+        let .List { items } = value else { fail Problem { message: "$argument has to be a list of tags" } }
+        for i in 0..items.len() {
+            let .Some(title) = items[i].as_str() else { fail Problem { message: "$argument has to be a list of tags" } }
+            if is_access_tag(title) { fail Problem { message: "Only the user can add or remove the tags $READ_TAG and $EDIT_TAG, in Joplin." } }
+        }
+    }
+}
+
+/// Joplin takes white space off a title before it looks for the tag. So only the visible ASCII characters count here,
+/// which also finds a title which just looks like one of the tags.
+pub fn is_access_tag(title: str) -> bool {
+    let visible: Vec<u8> = []
+    for i in 0..title.len() {
+        let c = title.byte(i)
+        if c > ' ' && c <= '~' { visible.push(c) }
+    }
+    let .Ok(text) = (try std.bytes.to_str(visible)) else { return true }
+    std.text.eq_ignore_ascii_case(text, READ_TAG) || std.text.eq_ignore_ascii_case(text, EDIT_TAG)
+}

@@ -1,0 +1,66 @@
+/// The program: an MCP server on stdin and stdout, which asks the one of Joplin.
+namespace joplain_mcp_filter
+
+priv const HELP: str = """
+    Lets an MCP client use only those notes in Joplin which have the tag ai-read or ai-edit.
+
+    Usage: joplain-mcp-filter [--version | --help]
+
+    Without an option it serves a client over stdin and stdout.
+    JOPLIN_TOKEN and JOPLIN_PORT are environment variables, or in the file .env next to the program.
+    """
+
+pub fn main() -> u8 {
+    provide { std.tasks.PoolTasks, std.sys.Host, tls.Disabled, http.DnsLookup } {
+        let arguments = std.os.args()
+        if arguments.len() > 0 { return answer_option(arguments) }
+        // Comes before the settings are read, so that it is there when they are wrong, too.
+        std.sys.Stdio.eprintln(banner())
+        try {
+            let env = read_env(program_folder())?
+            let config = provide { std.sys.Env.Fixed(move env) } { Config.from_env()? }
+            // Joplin is on this computer and has no TLS.
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { serve(config)? }
+            0
+        } catch {
+            Problem { message } => { std.sys.Stdio.eprintln("$NAME: $message"); 1 }
+            mcp.Error { message, .. } => { std.sys.Stdio.eprintln("$NAME: $message"); 1 }
+            mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln("$NAME: $message"); 1 }
+        }
+    }
+}
+
+priv fn answer_option(arguments: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    if arguments.len() == 1 {
+        if arguments[0] == "--version" || arguments[0] == "-V" { return print("${banner()}\n") }
+        if arguments[0] == "--help" || arguments[0] == "-h" { return print("${banner()}\n\n$HELP\n") }
+    }
+    std.sys.Stdio.eprintln("$NAME: unknown option. See $NAME --help.")
+    2
+}
+
+/// The exit code says whether it could be written.
+priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(text)?; 0 } catch { std.sys.IoError { .. } => 1 }
+}
+
+/// Answers calls until the client closes stdin.
+priv fn serve(config: Config) needs { std.sys.Stdio, http.Client } fails { mcp.Error, mcp.stdio.Error } {
+    let settings = mcp.Session.Config.new(NAME.clone(), VERSION.clone())
+    settings.instructions = .Some(INSTRUCTIONS)
+    let session = mcp.Session.new(settings, catalog()?)?
+    let runner = mcp.stdio.Runner.new()
+    while runner.next(mut session)? is .Some(event) {
+        match move event {
+            .CallTool(call) => {
+                // A refusal is a result, too, so that the model sees the reason.
+                let result = match try run_tool(config, call.name, call.arguments_raw) {
+                    .Ok(answer) => answer,
+                    .Err(problem) => mcp.Tool.Result.error(problem.message),
+                }
+                let _ = session.reply_tool(call.id, move result)
+            }
+            _ => ()
+        }
+    }
+}

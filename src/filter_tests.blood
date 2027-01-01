@@ -1,0 +1,395 @@
+namespace joplain_mcp_filter
+
+priv const NOTE: str = "0123456789abcdef0123456789abcdef"
+priv const OTHER: str = "fedcba9876543210fedcba9876543210"
+priv const TOKEN: str = "test-token"
+
+priv fn config() -> Config { Config { port: 41184, token: TOKEN.clone() } }
+
+/// Gives a note these tags in the simulated Joplin.
+priv fn tag_note(id: str, tags: [str]) needs { http.ClientStubCtrl } {
+    let items: Vec<str> = []
+    for tag in tags { items.push("{\"id\":\"$OTHER\",\"title\":${std.json.encode(tag)}}") }
+    http.ClientStubCtrl.on_get("/notes/$id/tags", 200, "{\"items\":[${std.text.join(items, ",")}],\"has_more\":false}")
+}
+
+/// Lets the MCP server of the simulated Joplin answer every call with this text.
+priv fn answer_calls(text: str) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.on_post("/mcp", 200, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]}}")
+}
+
+/// The messages which the MCP server of the simulated Joplin got.
+priv fn sent_calls() -> Vec<str> needs { http.ClientStubCtrl } {
+    let calls: Vec<str> = []
+    for request in http.ClientStubCtrl.requests() {
+        if request.url.contains("/mcp") {
+            calls.push(match request.body {
+                .Json { data } => data.clone(),
+                _ => "no JSON",
+            })
+        }
+    }
+    calls
+}
+
+/// The text of the result, or the message of the failure after a mark.
+priv fn outcome(tool: str, arguments: str) -> str needs { http.Client } {
+    match try run_tool(config(), tool, arguments) {
+        .Ok(result) => if result.content[0] is .Text { text } { text.clone() } else { "no text" },
+        .Err(problem) => "refused: ${problem.message}",
+    }
+}
+
+/// A valid call of every tool for one note, without the search.
+priv fn calls(id: str) -> Vec<(str, str)> {
+    [
+        ("read_note", "{\"id\":\"$id\"}"),
+        ("read_notes", "{\"ids\":[\"$id\"]}"),
+        ("update_note", "{\"id\":\"$id\",\"append\":\"x\"}"),
+        ("delete_note", "{\"id\":\"$id\"}"),
+        ("manage_tags", "{\"note_id\":\"$id\",\"add\":[\"done\"]}"),
+    ]
+}
+
+test "a note without the right tag gets no call through" {
+    let wrong: Vec<Vec<str>> = [[], ["work"], ["ai"], ["ai-read-not"], ["ai read"], ["ai-edits", "no-ai-edit"], ["a\u{130}-edit"]]
+    for tags in wrong {
+        provide { http.Client.Stub(.empty()) } {
+            tag_note(NOTE, tags)
+            answer_calls("secret")
+            for (tool, arguments) in calls(NOTE) {
+                let text = outcome(tool, arguments)
+                assert text.starts_with("refused: $tool was not sent to Joplin") && text.contains(NOTE)
+            }
+            assert sent_calls().len() == 0
+        }
+    }
+}
+
+test "ai-read allows reading only" {
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["work", "AI-Read"])
+        answer_calls("content")
+        for (tool, arguments) in calls(NOTE) {
+            let is_reading = tool == "read_note" || tool == "read_notes"
+            assert (outcome(tool, arguments) == "content") == is_reading
+        }
+        assert sent_calls().len() == 2
+    }
+}
+
+test "ai-edit allows everything" {
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["ai-edit"])
+        answer_calls("content")
+        for (tool, arguments) in calls(NOTE) { assert outcome(tool, arguments) == "content" }
+        assert sent_calls().len() == calls(NOTE).len()
+        assert sent_calls()[2] == "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"update_note\",\"arguments\":{\"id\":\"$NOTE\",\"append\":\"x\"}}}"
+    }
+}
+
+test "every tool has a call in these tests" {
+    assert rules().len() == calls(NOTE).len() + 1
+    let _ = catalog()?
+}
+
+test "the tags are asked for again with every call" {
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["ai-read"])
+        answer_calls("content")
+        let arguments = "{\"id\":\"$NOTE\"}"
+        assert outcome("read_note", arguments) == "content"
+        http.ClientStubCtrl.clear_routes()
+        tag_note(NOTE, [])
+        answer_calls("content")
+        assert outcome("read_note", arguments).starts_with("refused")
+        assert sent_calls().len() == 1
+    }
+}
+
+test "one note without a tag is enough to refuse all" {
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["ai-read"])
+        tag_note(OTHER, [])
+        answer_calls("content")
+        let text = outcome("read_notes", "{\"ids\":[\"$NOTE\",\"$OTHER\"]}")
+        assert text.starts_with("refused") && text.contains(OTHER) && !text.contains(NOTE)
+        assert sent_calls().len() == 0
+    }
+}
+
+test "a tag can be on a later page" {
+    provide { http.Client.Stub(.empty()) } {
+        let first = "/notes/$NOTE/tags?token=$TOKEN&fields=id,title&limit=100&page="
+        http.ClientStubCtrl.on(.Get, .Target { target: "${first}1" }, 200, "{\"items\":[{\"title\":\"work\"}],\"has_more\":true}")
+        http.ClientStubCtrl.on(.Get, .Target { target: "${first}2" }, 200, "{\"items\":[{\"title\":\"ai-read\"}],\"has_more\":false}")
+        answer_calls("content")
+        assert outcome("read_note", "{\"id\":\"$NOTE\"}") == "content"
+    }
+}
+
+/// The JSON of a result of Joplin.
+priv fn result_of(id: str, title: str) -> str {
+    "{\"id\":\"$id\",\"title\":\"$title\",\"notebook_id\":\"$OTHER\",\"updated_time\":1,\"snippet\":\"text of $title\",\"other\":\"unknown field\"}"
+}
+
+/// Lets every search find these results, whatever tag is in it, as Joplin does without its full-text search.
+priv fn answer_search(results: Vec<str>) needs { http.ClientStubCtrl } {
+    answer_calls("{\"results\":[${std.text.join(results, ",")}],\"total\":777}")
+}
+
+test "a search returns only notes with a tag" {
+    let third = "00000000000000000000000000000003"
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["ai-read"])
+        tag_note(OTHER, ["work"])
+        tag_note(third, ["AI-Edit"])
+        answer_search([result_of(OTHER, "private"), result_of(NOTE, "one"), result_of(third, "two")])
+        let text = outcome("search_notes", "{\"query\":\"text\"}")
+        let fields = "\"notebook_id\":\"$OTHER\",\"updated_time\":1,\"snippet\":\"text of "
+        assert text == "{\"results\":[{\"id\":\"$NOTE\",\"title\":\"one\",${fields}one\"},{\"id\":\"$third\",\"title\":\"two\",${fields}two\"}]}"
+        assert outcome("search_notes", "{\"query\":\"\",\"limit\":1}").contains("one")
+        assert !outcome("search_notes", "{\"query\":\"\",\"limit\":1}").contains("two")
+
+        // The token is found behind an escape sequence, too.
+        http.ClientStubCtrl.clear_routes()
+        tag_note(NOTE, ["ai-read"])
+        answer_search([result_of(NOTE, "\\u0074est-token")])
+        let hidden = outcome("search_notes", "{\"query\":\"a\"}")
+        assert hidden.contains("(hidden)") && !hidden.contains(TOKEN)
+
+        // Nothing tells that there was a match.
+        http.ClientStubCtrl.clear_routes()
+        tag_note(OTHER, [])
+        answer_search([result_of(OTHER, "private")])
+        assert outcome("search_notes", "{\"query\":\"private\"}") == "{\"results\":[]}"
+    }
+}
+
+test "every search has one of the tags before the query" {
+    provide { http.Client.Stub(.empty()) } {
+        answer_search([])
+        let _ = outcome("search_notes", "{\"query\":\"/a \\\"b\",\"limit\":50}")
+        let sent = sent_calls()
+        assert sent.len() == 2
+        assert sent[0].contains("{\"name\":\"search_notes\",\"arguments\":{\"query\":\"tag:ai-read /a \\\"b\",\"limit\":50}}")
+        assert sent[1].contains("{\"name\":\"search_notes\",\"arguments\":{\"query\":\"tag:ai-edit /a \\\"b\",\"limit\":50}}")
+    }
+}
+
+test "a search which is not limited to the tags is refused" {
+    for query in ["any:1 a", "a ANY:1", "-any:1", "\"a\"any:1", "a any:", " any:0", "notebook:\"a any: b\""] { assert has_any_filter(query) }
+    for query in ["", "any", "company:1", "any 1:2", "tag:many", "notebook:Work"] { assert !has_any_filter(query) }
+    provide { http.Client.Stub(.empty()) } {
+        answer_search([])
+        for arguments in [
+            "{\"query\":\"any:1 a\"}", "{}", "{\"query\":1}", "{\"query\":\"a\",\"limit\":0}", "{\"query\":\"a\",\"limit\":51}", "{\"query\":\"a\",\"limit\":-1}",
+            "{\"query\":\"a\",\"query\":\"b\"}", "{\"query\":\"a\",\"tag\":\"work\"}",
+        ] {
+            assert outcome("search_notes", arguments).starts_with("refused")
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "a search which fails tells nothing of Joplin" {
+    let answers: Vec<(u16, str)> = [
+        (500, "{\"error\":\"private\"}"), (200, "{\"id\":1,\"error\":{\"message\":\"private\"}}"),
+        (200, "{\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"private\"}],\"isError\":true}}"),
+        (200, "{\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"private\"}]}}"),
+        (200, "{\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"results\\\":[{\\\"title\\\":\\\"private\\\"}]}\"}]}}"),
+        (200, "{\"id\":1,\"result\":{\"content\":[]}}"),
+        (200, "{\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"results\\\":[{\\\"id\\\":\\\"$NOTE\\\",\\\"snippet\\\":[\\\"private\\\"]}]}\"}]}}"),
+    ]
+    for (status, body) in answers {
+        provide { http.Client.Stub(.empty()) } {
+            tag_note(NOTE, ["ai-read"])
+            http.ClientStubCtrl.on_post("/mcp", status, body)
+            let text = outcome("search_notes", "{\"query\":\"a\"}")
+            assert text.starts_with("refused") && !text.contains("private")
+        }
+    }
+    // The tags of a result cannot be read.
+    provide { http.Client.Stub(.empty()) } {
+        answer_search([result_of(NOTE, "private")])
+        http.ClientStubCtrl.on_get("/notes/$NOTE/tags", 500, "{\"error\":\"private\"}")
+        let text = outcome("search_notes", "{\"query\":\"a\"}")
+        assert text.contains("could not be checked") && !text.contains("private")
+    }
+}
+
+test "if the tags cannot be read, nothing is sent" {
+    let answers: Vec<(u16, str)> = [(403, "{\"error\":\"Invalid $TOKEN\"}"), (500, "{\"error\":\"private title\"}"), (200, ""), (200, "{}"), (200, "[]"), (200, "{\"items\":[{\"title\":\"ai-edit\"}]}"), (200, "{\"items\":[],\"has_more\":true}")]
+    for (status, body) in answers {
+        provide { http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_get("/notes/$NOTE/tags", status, body)
+            answer_calls("secret")
+            let text = outcome("read_note", "{\"id\":\"$NOTE\"}")
+            // Joplin's own text stays out, because the note has no right tag yet.
+            assert text.starts_with("refused") && !text.contains(TOKEN) && !text.contains("private")
+            assert sent_calls().len() == 0
+        }
+    }
+    // Joplin does not run.
+    provide { http.Client.Stub(.empty()) } {
+        let text = outcome("read_note", "{\"id\":\"$NOTE\"}")
+        assert text.contains("No answer from Joplin") && !text.contains(TOKEN)
+    }
+}
+
+test "tools without a note do not get through" {
+    provide { http.Client.Stub(.empty()) } {
+        answer_calls("secret")
+        for tool in ["semantic_search_notes", "list_notebooks", "list_tags", "create_note", "create_notebook", "read_image", "Read_note", "read_note ", ""] {
+            assert outcome(tool, "{\"id\":\"$NOTE\"}").starts_with("refused")
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "arguments which could mean another note are refused before anything is sent" {
+    provide { http.Client.Stub(.empty()) } {
+        for arguments in [
+            "", "[]", "{}", "{\"id\":null}", "{\"id\":1}", "{\"id\":[\"$NOTE\"]}", "{\"id\":\"\"}", "{\"id\":\" $NOTE\"}", "{\"id\":\"../folders\"}",
+            "{\"id\":\"0123456789ABCDEF0123456789ABCDEF\"}", "{\"id\":\"$NOTE\",\"id\":\"$OTHER\"}", "{\"id\":\"$NOTE\",\"\\u0069d\":\"$OTHER\"}",
+            "{\"id\":\"$NOTE\",\"note_id\":\"$OTHER\"}", "{\"ID\":\"$NOTE\"}",
+        ] {
+            assert outcome("read_note", arguments).starts_with("refused")
+            assert outcome("delete_note", arguments).starts_with("refused")
+        }
+        for arguments in ["{\"ids\":[]}", "{\"ids\":\"$NOTE\"}", "{\"ids\":[\"$NOTE\",null]}", "{\"ids\":[\"$NOTE\",[\"$OTHER\"]]}"] {
+            assert outcome("read_notes", arguments).starts_with("refused")
+        }
+        let many: Vec<str> = []
+        for _ in 0..MAX_NOTES + 1 { many.push("\"$NOTE\"") }
+        assert outcome("read_notes", "{\"ids\":[${std.text.join(many, ",")}]}").starts_with("refused")
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "arguments in an argument are checked, too" {
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["ai-edit"])
+        answer_calls("content")
+        for more in [
+            "\"replace_text\":{\"find\":\"a\",\"replace\":\"b\",\"note_id\":\"$OTHER\"}", "\"replace_text\":{\"find\":\"a\",\"find\":\"b\",\"replace\":\"c\"}",
+            "\"replace_text\":\"a\"", "\"replace_text\":{\"find\":\"a\"}", "\"section_edit\":{\"section\":\"0\",\"mode\":\"append\"}", "\"section_edit\":{\"section\":{\"id\":\"$OTHER\"},\"mode\":\"append\",\"text\":\"x\"}", "\"title\":{}", "\"title\":null",
+            "\"todo_completed\":\"true\"", "\"notebook_id\":\"\"", "\"notebook_id\":\"Work\"",
+        ] {
+            assert outcome("update_note", "{\"id\":\"$NOTE\",$more}").starts_with("refused")
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        let good = "{\"id\":\"$NOTE\",\"title\":\"t\",\"section_edit\":{\"section\":\"0\",\"mode\":\"append\",\"text\":\"x\"},\"todo_completed\":true}"
+        assert outcome("update_note", good) == "content"
+        assert sent_calls()[0].contains(good)
+        for number in ["1.5", "1.0", "\"1\"", "null"] { assert outcome("read_note", "{\"id\":\"$NOTE\",\"offset\":$number}").starts_with("refused") }
+        assert outcome("update_note", "{\"id\":\"$NOTE\",\"notebook_id\":\"$OTHER\"}") == "content"
+        assert outcome("read_note", "{\"id\":\"$NOTE\",\"offset\":5,\"outline\":false}") == "content"
+    }
+}
+
+test "the token is hidden in what the MCP server of Joplin answers" {
+    let address = "http://127.0.0.1:41184/mcp?token=$TOKEN"
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["ai-read"])
+        answer_calls("failed: $address")
+        assert outcome("read_note", "{\"id\":\"$NOTE\"}") == "failed: http://127.0.0.1:41184/mcp?token=(hidden)"
+        http.ClientStubCtrl.clear_routes()
+        tag_note(NOTE, ["ai-read"])
+        http.ClientStubCtrl.on_post("/mcp", 200, "{\"id\":1,\"error\":{\"code\":-32603,\"message\":\"failed: $address\"}}")
+        let text = outcome("read_note", "{\"id\":\"$NOTE\"}")
+        assert text.contains("(hidden)") && !text.contains(TOKEN)
+    }
+}
+
+test "the tags for access cannot be changed" {
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["ai-edit"])
+        answer_calls("content")
+        for title in ["ai-read", "ai-edit", "AI-Edit", " ai-edit ", "\u{FEFF}ai-read", "ai-\u{200B}read"] {
+            for argument in ["add", "remove"] {
+                let text = outcome("manage_tags", "{\"note_id\":\"$NOTE\",\"$argument\":[\"done\",${std.json.encode(title)}]}")
+                assert text.contains("Only the user")
+            }
+        }
+        for value in ["\"ai-edit\"", "[1]", "{\"0\":\"ai-edit\"}", "null"] {
+            assert outcome("manage_tags", "{\"note_id\":\"$NOTE\",\"add\":$value}").starts_with("refused")
+        }
+        assert sent_calls().len() == 0
+        assert outcome("manage_tags", "{\"note_id\":\"$NOTE\",\"add\":[\"ai-reader\"],\"remove\":[\"ai\"]}") == "content"
+    }
+}
+
+test "an error of Joplin stays one" {
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["ai-edit"])
+        http.ClientStubCtrl.on_post("/mcp", 200, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Note not found\"}],\"isError\":true}}")
+        let result = run_tool(config(), "read_note", "{\"id\":\"$NOTE\"}")?
+        assert result.is_error() && result.content[0] == .Text { text: "Note not found" }
+    }
+    let answers: Vec<(u16, str)> = [(200, "{\"id\":1,\"error\":{\"code\":-32603,\"message\":\"Internal\"}}"), (200, "{\"id\":1}"), (200, "{\"id\":2,\"result\":{\"content\":[]}}"), (200, "{\"result\":{\"content\":[]}}"), (200, "[]"), (200, "no JSON"), (403, "{\"error\":\"Forbidden\"}")]
+    for (status, body) in answers {
+        provide { http.Client.Stub(.empty()) } {
+            tag_note(NOTE, ["ai-edit"])
+            http.ClientStubCtrl.on_post("/mcp", status, body)
+            assert outcome("read_note", "{\"id\":\"$NOTE\"}").starts_with("refused")
+        }
+    }
+}
+
+test "every request goes to this computer" {
+    provide { http.Client.Stub(.empty()) } {
+        tag_note(NOTE, ["ai-edit"])
+        answer_calls("content")
+        for (tool, arguments) in calls(NOTE) { let _ = outcome(tool, arguments) }
+        for request in http.ClientStubCtrl.requests() { assert request.url.starts_with("http://127.0.0.1:41184/") }
+    }
+}
+
+/// Reads the settings with this file next to the program and these environment variables.
+priv fn read_settings(file: str, variables: [(str, str)]) -> Config fails { Problem, std.Malformed, std.sys.IoError } {
+    let map = std.sys.EnvMap.from(variables)?
+    provide { std.sys.Env.Fixed(move map), std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app")?
+        std.sys.Fs.write("/app/.env", std.bytes.of_str(file))?
+        let env = read_env(.Some("/app"))?
+        provide { std.sys.Env.Fixed(move env) } { Config.from_env()? }
+    }
+}
+
+/// The message if the settings are refused.
+priv fn settings_problem(file: str) -> str {
+    try { let _ = read_settings(file, [])?; "no problem" } catch {
+        Problem { message } => message,
+        std.Malformed { .. } => "malformed",
+        std.sys.IoError { .. } => "not written",
+    }
+}
+
+test "the settings can be in a file next to the program" {
+    // As editors on Windows write it, with a byte order mark and CRLF, and as on Linux.
+    for file in ["\u{FEFF}# A comment\r\nJOPLIN_TOKEN=file-token\r\nJOPLIN_PORT=41185\r\nOTHER=1\r\n", "JOPLIN_TOKEN='file-token'\nJOPLIN_PORT=41185"] {
+        let c = read_settings(file, [])?
+        assert c.token == "file-token" && c.port == 41185
+        // The environment comes first, but an empty variable counts as missing there.
+        assert read_settings(file, [("JOPLIN_TOKEN", "env-token")])?.token == "env-token"
+        assert read_settings(file, [("JOPLIN_TOKEN", " ")])?.token == "file-token"
+    }
+    assert read_settings("JOPLIN_TOKEN=abc", [])?.port == 41184
+    assert read_settings("", [("JOPLIN_TOKEN", "abc")])?.token == "abc"
+}
+
+test "wrong settings are refused without showing them" {
+    assert settings_problem("").contains("JOPLIN_TOKEN is missing")
+    for token in ["se&cret", "se cret", "secret#", "s\u{E9}cret", "secret%20"] {
+        let message = settings_problem("JOPLIN_TOKEN='$token'")
+        assert message.contains("JOPLIN_TOKEN") && !message.contains("cret")
+    }
+    for port in ["0", "65536", "-1", "x"] { assert settings_problem("JOPLIN_TOKEN=abc\nJOPLIN_PORT=$port").contains("JOPLIN_PORT") }
+    let broken = settings_problem("JOPLIN_TOKEN=\"secret")
+    assert broken.contains(".env:1") && !broken.contains("secret")
+}
+
+test "the version is in the banner" {
+    assert banner() == "joplain-mcp-filter $VERSION"
+}

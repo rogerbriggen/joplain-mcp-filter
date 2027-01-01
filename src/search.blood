@@ -1,0 +1,84 @@
+/// The search, which finds only notes with one of the two tags.
+namespace joplain_mcp_filter
+
+/// What the client gets of a result. Joplin's number of matches is not among it, because that can count other notes.
+priv const RESULT_FIELDS: [str; 7] = ["id", "title", "notebook_id", "updated_time", "snippet", "section", "section_heading"]
+
+/// Searches once for each tag, and returns the results which really have one. `given` has to fit the schema already.
+pub fn search(config: Config, given: std.json.Value) -> mcp.Tool.Result needs { http.Client } fails { Problem } {
+    let query = if given.get_view("query") is .Some(q) { q.as_str() ?? "" } else { "" }
+    if has_any_filter(query) {
+        fail Problem { message: "any: is not possible in a query, also not in quotation marks, because then the search would not be limited to notes with a tag. Search for each word on its own." }
+    }
+    let limit = DEFAULT_RESULTS
+    if given.get_view("limit") is .Some(value) {
+        limit = value.as_u64() ?? 0
+        if limit == 0 || limit > MAX_RESULTS { fail Problem { message: "limit has to be a whole number from 1 to $MAX_RESULTS" } }
+    }
+
+    let lists = [find(config, READ_TAG, query, limit)?, find(config, EDIT_TAG, query, limit)?]
+    let seen: Vec<str> = []
+    let results: Vec<str> = []
+    // Takes turns, because each list has its best results first.
+    for i in 0..MAX_RESULTS {
+        for list in lists {
+            if i >= list.len() || results.len() >= limit { continue }
+            let (id, result) = list[i]
+            if seen.contains(id) { continue }
+            seen.push(id.clone())
+            // Joplin ignores the tag in a search if its full-text search is switched off.
+            let .Ok(tags) = (try note_tags(config, id)) else {
+                fail Problem { message: "The tags of the results could not be checked, so the filter does not show them. Is Joplin still running?" }
+            }
+            if allows(.Read, tags) { results.push(result.clone()) }
+        }
+    }
+    mcp.Tool.Result.text("{\"results\":[${std.text.join(results, ",")}]}")
+}
+
+/// The ID and the JSON of each result of Joplin, not checked yet.
+priv fn find(config: Config, tag: str, query: str, limit: u64) -> Vec<(str, str)> needs { http.Client } fails { Problem } {
+    // The tag comes first, so that a quotation mark in the query cannot make it a part of a text.
+    let text = "{\"query\":${std.json.encode("tag:$tag $query")},\"limit\":$limit}"
+    let .Ok(arguments) = (try std.json.Value.parse(text)) else { fail Problem { message: "The query is not valid" } }
+    let answer = call_tool(config, "search_notes", arguments, .Unchecked)?
+    if answer.is_error() {
+        fail Problem { message: "Joplin could not search. Is the tool for searching notes allowed in the AI settings of Joplin?" }
+    }
+
+    let unknown = "Joplin answered the search in a way which the filter does not understand."
+    if answer.content.len() != 1 { fail Problem { message: unknown } }
+    let .Text { text: json } = answer.content[0] else { fail Problem { message: unknown } }
+    let .Ok(value) = (try std.json.Value.parse(json)) else { fail Problem { message: unknown } }
+    let .Some(list) = value.get_view("results") else { fail Problem { message: unknown } }
+    let .List { items } = list else { fail Problem { message: unknown } }
+    let found: Vec<(str, str)> = []
+    for i in 0..items.len() {
+        let id = if items[i].get_view("id") is .Some(v) { v.as_str() ?? "" } else { "" }
+        if !is_id(id) { fail Problem { message: unknown } }
+        let fields: Vec<str> = []
+        for name in RESULT_FIELDS {
+            let .Some(field) = items[i].get_view(name) else { continue }
+            // An object or a list could have anything in it.
+            if !field.is_str() && !field.is_number() && !field.is_null() { fail Problem { message: unknown } }
+            // Again, because an escape sequence in the JSON could have hidden the token before.
+            let content = if field.as_str() is .Some(t) { std.json.encode(hide_token(t, config)) } else { field.encode() }
+            fields.push("${std.json.encode(name)}:$content")
+        }
+        found.push((id, "{${std.text.join(fields, ",")}}"))
+    }
+    found
+}
+
+/// Whether Joplin could read `any:` in the query as its filter, which lets a note match without the tag. In a word such as
+/// `company:` it is none. Inside of quotation marks Joplin would not read it as one either, but it is refused there, too, so
+/// that nothing here depends on how Joplin reads quotation marks.
+pub fn has_any_filter(query: str) -> bool {
+    let text = std.text.ascii_lower_str(query)
+    for i in 0..text.len() {
+        if i + 4 > text.len() { break }
+        let is_any = text.byte(i) == 'a' && text.byte(i + 1) == 'n' && text.byte(i + 2) == 'y' && text.byte(i + 3) == ':'
+        if is_any && (i == 0 || !std.text.is_ascii_alnum(text.byte(i - 1))) { return true }
+    }
+    false
+}

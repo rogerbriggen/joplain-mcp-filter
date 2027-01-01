@@ -1,0 +1,115 @@
+/// The connection to Joplin on this computer: its Data API for the tags of a note, and its MCP server for the calls.
+namespace joplain_mcp_filter
+
+/// A page of tags has at most this many.
+priv const TAGS_PER_PAGE: u64 = 100
+/// A note with more tags than these pages have is refused.
+priv const MAX_TAG_PAGES: u64 = 10
+/// For one answer.
+priv const MAX_ANSWER_BYTES: u64 = 8_388_608
+
+@derive(std.Json)
+priv struct TagItem { priv title: str }
+
+@derive(std.Json)
+priv struct TagPage { priv items: Vec<TagItem>, priv has_more: bool }
+
+/// What Joplin says when it refuses a request.
+@derive(std.Json)
+priv struct ApiError { priv error: str = "" }
+
+/// The titles of all tags of a note. A note which does not exist has none. `id` has to be checked already.
+pub fn note_tags(config: Config, id: str) -> Vec<str> needs { http.Client } fails { Problem } {
+    let titles: Vec<str> = []
+    for page in 1..MAX_TAG_PAGES + 1 {
+        let url = address(config, "/notes/$id/tags", "fields=id,title&limit=$TAGS_PER_PAGE&page=$page")
+        let response = try { http.Client.get(url, options())? } catch { err => fail unreachable(config, err, "The tags could not be checked, so nothing was sent.") }
+        if !response.is_ok() {
+            // Without the text of Joplin, because it is not known yet whether the client may use this note.
+            let hint = if response.status == 403 { " Check JOPLIN_TOKEN." } else { "" }
+            fail Problem { message: "Joplin answered with HTTP ${response.status} when it was asked for the tags, so the call was not sent.$hint" }
+        }
+        let .Ok(tags) = (try response.json<TagPage>()) else {
+            fail Problem { message: "The tags of the note could not be read, so the call was not sent to Joplin." }
+        }
+        for item in tags.items { titles.push(item.title.clone()) }
+        if !tags.has_more { return titles }
+    }
+    fail Problem { message: "The note has too many tags, so the call was not sent to Joplin." }
+}
+
+/// Whether the tags of the notes in a call were checked before it. Only then can an error have text of Joplin in it.
+@derive(Copy, Eq, Show)
+pub enum Call { Checked, Unchecked }
+
+/// Calls a tool of Joplin. Only `run_tool` may use this, after it has checked the tags, and `search`, which checks the results.
+pub fn call_tool(config: Config, tool: str, arguments: std.json.Value, kind: Call) -> mcp.Tool.Result needs { http.Client } fails { Problem } {
+    let message = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":${std.json.encode(tool)},\"arguments\":${arguments.encode()}}}"
+    let response = try { http.Client.post(address(config, "/mcp", ""), .Json { data: message }, options())? } catch {
+        err => fail unreachable(config, err, "It is not known whether the call was carried out."),
+    }
+    if !response.is_ok() { fail refused_by_joplin(config, response, kind) }
+    let .Ok(answer) = (try std.json.Value.parse_bytes(response.bytes())) else {
+        fail Problem { message: "Joplin did not answer with JSON. Is JOPLIN_PORT the port of its Web Clipper service?" }
+    }
+    read_result(config, answer, kind)?
+}
+
+/// The texts of a result, without the token. The tools which are allowed return nothing else.
+priv fn read_result(config: Config, answer: std.json.Value, kind: Call) -> mcp.Tool.Result fails { Problem } {
+    let unknown = "Joplin answered in a way which the filter does not understand. The call may have been carried out."
+    // The ID is that of the message in `call_tool`.
+    let is_ours = if answer.get_view("id") is .Some(id) { id.as_u64() == .Some(1) } else { false }
+    if !is_ours { fail Problem { message: unknown } }
+    if answer.get_view("error") is .Some(error) {
+        let reason = if error.get_view("message") is .Some(m) { m.as_str() ?? "" } else { "" }
+        if kind == .Unchecked { fail Problem { message: "Joplin could not run the call." } }
+        fail Problem { message: "Joplin could not run the call: ${hide_token(reason, config)}" }
+    }
+    let .Some(result) = answer.get_view("result") else { fail Problem { message: unknown } }
+    let .Some(list) = result.get_view("content") else { fail Problem { message: unknown } }
+    let .List { items } = list else { fail Problem { message: unknown } }
+    let content: Vec<mcp.Content> = []
+    for i in 0..items.len() {
+        let .Some(text) = items[i].get_view("text") else { fail Problem { message: unknown } }
+        let .Some(t) = text.as_str() else { fail Problem { message: unknown } }
+        content.push(.Text { text: hide_token(t, config) })
+    }
+    let is_error = if result.get_view("isError") is .Some(flag) { flag.as_bool() ?? true } else { false }
+    mcp.Tool.Result { content, status: if is_error { .Error } else { .Ok } }
+}
+
+/// Joplin takes its token only from the address. That never leaves this computer.
+priv fn address(config: Config, path: str, query: str) -> str {
+    let url = "http://127.0.0.1:${config.port}$path?token=${config.token}"
+    if !query.is_empty() { url.push("&$query") }
+    url
+}
+
+priv fn options() -> http.RequestOptions {
+    http.RequestOptions {
+        headers: [("Accept", "application/json")]
+        timeout: .Some(http.ClientTimeout { total_ms: 30_000 })
+        max_response_bytes: .Some(MAX_ANSWER_BYTES)
+    }
+}
+
+priv fn unreachable(config: Config, err: http.ClientError, consequence: str) -> Problem {
+    Problem { message: "No answer from Joplin on port ${config.port}. Is it running, with the Web Clipper service started? $consequence (${hide_token(err.describe(), config)})" }
+}
+
+priv fn refused_by_joplin(config: Config, response: http.ClientResponse, kind: Call) -> Problem {
+    let message = "Joplin answered with HTTP ${response.status}"
+    if kind == .Unchecked {
+        // Nothing of Joplin's text.
+    } else if (try response.json<ApiError>()) is .Ok(body) {
+        // Some errors have a stack trace after the first line.
+        let line = body.error.split("\n")[0].trim()
+        if !line.is_empty() { message.push(": ${hide_token(line, config)}") }
+    }
+    if response.status == 403 { message.push(". Check JOPLIN_TOKEN, and whether the MCP server is enabled in the AI settings of Joplin.") }
+    Problem { message }
+}
+
+/// An error can have the address of the request in it, and the token is a part of that.
+pub fn hide_token(text: str, config: Config) -> str { text.replace(config.token, "(hidden)") }

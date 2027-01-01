@@ -1,0 +1,88 @@
+/// The settings, which are environment variables or come from the file `.env` next to the program.
+namespace joplain_mcp_filter
+
+/// Every setting. Nothing else is taken from the file.
+priv const SETTINGS: [str; 2] = ["JOPLIN_TOKEN", "JOPLIN_PORT"]
+
+/// Where the Web Clipper service of Joplin listens, unless the user changed it.
+priv const DEFAULT_PORT: u16 = 41184
+
+/// Something the user or the model has to know. It never has the token in it.
+@derive(Eq, Show)
+pub struct Problem { pub message: str }
+
+pub struct Config {
+    /// The port on 127.0.0.1. There is no setting for another computer, because Joplin only listens there.
+    pub port: u16
+    pub token: str
+}
+
+/// The folder of the program, or `None` if the system does not tell it. Then there are only the environment variables.
+pub fn program_folder() -> Option<str> needs { std.sys.Process } {
+    let .Ok(path) = (try std.sys.Process.self_path()) else { return .None }
+    let folder: Option<str> = try std.path.parent_in(std.path.host_flavor(), path)
+    folder
+}
+
+/// The settings of the environment, and for those which are missing there the ones of the file `.env` in this folder.
+/// It is the folder of the program and not the working directory, because that is up to the client.
+pub fn read_env(folder: Option<str>) -> std.sys.EnvMap needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let file = if folder is .Some(f) { read_env_file(f)? } else { std.sys.EnvMap.empty() }
+    let env = std.sys.EnvMap.empty()
+    for name in SETTINGS {
+        let value = setting(name)
+        if value.is_none() { value = file.get(name) }
+        if value is .Some(v) { env = with_setting(move env, name, v)? }
+    }
+    env
+}
+
+priv fn read_env_file(folder: str) -> std.sys.EnvMap needs { std.sys.Fs } fails { Problem } {
+    let path = std.path.join_in(std.path.host_flavor(), folder, ".env")
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => { return std.sys.EnvMap.empty() }
+        std.sys.IoError { .. } => fail Problem { message: "cannot read $path" },
+        std.Malformed { .. } => fail Problem { message: "$path is not a text file in UTF-8" },
+    }
+    // The error names the line and the setting, but never a value.
+    let entries = match try config.dotenv.parse(text, path) {
+        .Ok(found) => found,
+        .Err(error) => fail Problem { message: "$error" },
+    }
+    let env = std.sys.EnvMap.empty()
+    for entry in entries { env = with_setting(move env, entry.key, entry.value)? }
+    env
+}
+
+priv fn with_setting(move env: std.sys.EnvMap, name: str, value: str) -> std.sys.EnvMap fails { Problem } {
+    let .Ok(changed) = (try std.sys.EnvMap.set(move env, name, value)) else { fail Problem { message: "$name is not valid text" } }
+    changed
+}
+
+pub fn Config.from_env() -> Config needs { std.sys.Env } fails { Problem } {
+    let .Some(token) = setting("JOPLIN_TOKEN") else {
+        fail Problem { message: "JOPLIN_TOKEN is missing. It has to be an environment variable or in the file .env next to the program." }
+    }
+    // The token goes into the address of a request, so it must not be able to change the rest of that.
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        let is_plain = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
+        if !is_plain { fail Problem { message: "JOPLIN_TOKEN can only have letters, digits, - and _" } }
+    }
+    Config { port: read_port()?, token }
+}
+
+priv fn read_port() -> u16 needs { std.sys.Env } fails { Problem } {
+    let .Some(text) = setting("JOPLIN_PORT") else { return DEFAULT_PORT }
+    let port: Option<u16> = try std.num.parse_u16(text)
+    if port is .Some(p) {
+        if p > 0 { return p }
+    }
+    fail Problem { message: "JOPLIN_PORT has to be a number from 1 to 65535" }
+}
+
+/// An empty variable counts as a missing one, because MCP clients often cannot leave one out.
+priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = (std.sys.Env.var(name) ?? "").trim()
+    if value.is_empty() { .None } else { .Some(value) }
+}
