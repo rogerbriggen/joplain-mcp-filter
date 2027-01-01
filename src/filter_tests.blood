@@ -526,7 +526,8 @@ priv fn read_config(client_token: str) -> Config fails { Problem } {
 
 test "the token of the clients is hidden, also over stdin and in errors of the filter" {
     let config = read_config(CLIENT_TOKEN)?
-    assert read_config("short")?.client_token.is_none()
+    assert read_config("")?.client_token.is_none()
+    for token in ["short", "${CLIENT_TOKEN}\"", "${CLIENT_TOKEN}\\", "$CLIENT_TOKEN/"] { assert (try read_config(token)).is_err() }
     let text = "a $CLIENT_TOKEN b $TOKEN"
     let result = "{\"content\":[{\"type\":\"text\",\"text\":\"$text\"}]"
     let answers: Vec<(u16, str)> = [

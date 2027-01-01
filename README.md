@@ -118,7 +118,7 @@ that folder.
 | `JOPLIN_TOKEN` | Required. The authorisation token of the Web Clipper service. |
 | `JOPLIN_PORT` | The port of the Web Clipper service, `41184` by default. |
 | `MCP_LISTEN` | An IPv4 address and a port such as `127.0.0.1:8766`, to serve clients over TCP instead of stdin and stdout. Port 0 takes a free one. |
-| `MCP_TOKEN` | Required with `MCP_LISTEN`. What the clients have to send, at least 32 visible ASCII characters. |
+| `MCP_TOKEN` | Required with `MCP_LISTEN`. What the clients have to send, at least 32 letters, digits, `-` and `_`. |
 
 ### Command line
 

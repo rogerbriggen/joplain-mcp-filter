@@ -66,17 +66,25 @@ pub fn Config.from_env() -> Config needs { std.sys.Env } fails { Problem } {
         fail Problem { message: "JOPLIN_TOKEN is missing. It has to be an environment variable or in the file .env next to the program." }
     }
     // The token goes into the address of a request, so it must not be able to change the rest of that.
+    check_plain("JOPLIN_TOKEN", token)?
+    Config { port: read_port()?, token, client_token: read_client_token()? }
+}
+
+/// `MCP_TOKEN`, which is checked even if nothing is served over TCP, because hiding a short text would garble the notes.
+pub fn read_client_token() -> Option<str> needs { std.sys.Env } fails { Problem } {
+    let .Some(token) = setting("MCP_TOKEN") else { return .None }
+    if token.len() < MIN_TOKEN { fail Problem { message: "MCP_TOKEN needs at least $MIN_TOKEN characters" } }
+    check_plain("MCP_TOKEN", token)?
+    .Some(token)
+}
+
+/// These characters look the same in an address, a header and JSON, so a token of them can always be found and hidden.
+priv fn check_plain(name: str, token: str) fails { Problem } {
     for i in 0..token.len() {
         let c = token.byte(i)
         let is_plain = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
-        if !is_plain { fail Problem { message: "JOPLIN_TOKEN can only have letters, digits, - and _" } }
+        if !is_plain { fail Problem { message: "$name can only have letters, digits, - and _" } }
     }
-    let client_token = setting("MCP_TOKEN")
-    // It cannot be used for TCP then, and hiding a short text would only garble the notes.
-    if client_token is .Some(t) {
-        if t.len() < MIN_TOKEN { client_token = .None }
-    }
-    Config { port: read_port()?, token, client_token }
 }
 
 priv fn read_port() -> u16 needs { std.sys.Env } fails { Problem } {

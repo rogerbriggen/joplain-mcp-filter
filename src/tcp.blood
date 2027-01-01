@@ -38,13 +38,8 @@ pub fn Listen.from_env() -> Option<Listen> needs { std.sys.Env } fails { Problem
     let port: Option<u16> = try std.num.parse_u16(parts[1])
     let .Some(port) = port else { fail Problem { message: wrong } }
 
-    let .Some(token) = setting("MCP_TOKEN") else {
+    let .Some(token) = read_client_token()? else {
         fail Problem { message: "MCP_TOKEN is missing. With MCP_LISTEN, every client has to send it." }
-    }
-    if token.len() < MIN_TOKEN { fail Problem { message: "MCP_TOKEN needs at least $MIN_TOKEN characters" } }
-    for i in 0..token.len() {
-        let c = token.byte(i)
-        if c <= ' ' || c > '~' { fail Problem { message: "MCP_TOKEN can only have visible ASCII characters" } }
     }
     // Otherwise every client would know the token of Joplin and could go around the filter. With a part of it, hiding one of them
     // could leave a rest of the other.
